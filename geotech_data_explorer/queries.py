@@ -1,0 +1,250 @@
+"""The SQL behind the map: the tests, one record and the place names."""
+
+import sqlite3
+
+import numpy as np
+import pandas as pd
+
+from geotech_data_explorer.fields import FIELDS, NUMBER_FIELDS, TEXT_FIELDS
+
+BOORE_METHODS = ("boore_2004", "boore_2011")
+
+# The columns that hold whole numbers and are empty for the other kind of test.
+_ID_COLUMNS = ("nzgd_id", "test_id", "cpt_id", "borehole_id", "reading_count")
+
+_RECORD_COLUMNS = """
+    r.record_id,
+    CAST(r.source_record_id AS INTEGER) AS nzgd_id,
+    r.source_type,
+    r.investigation_name,
+    r.investigation_date,
+    r.source_created_at,
+    r.source_modified_at,
+    r.latitude,
+    r.longitude,
+    p.region, p.district, p.city, p.suburb,
+    m.foster_2019_vs30, m.foster_2019_vs30_stddev,
+    m.westerhoff_2018_gwl, m.nlm_2025_gwl, m.nlm_2025_gwl_stddev
+"""
+
+_CONTEXT_JOINS = """
+    LEFT JOIN context.record_place_name p ON p.record_id = r.record_id
+    LEFT JOIN context.record_model_values m ON m.record_id = r.record_id
+"""
+
+_CPT_SQL = f"""
+SELECT {_RECORD_COLUMNS},
+    'CPT' AS type_prefix, 'cpt' AS test_kind,
+    c.cpt_id AS test_id, c.cpt_id, NULL AS borehole_id,
+    c.source_file, c.min_depth_m, c.max_depth_m, c.reading_count,
+    c.measured_gwl_m, c.measured_gwl_kind, c.assumed_gwl_m, c.assumed_gwl_kind,
+    c.predrill_depth_m, c.collapse_depth_m, c.cone_area_ratio, c.termination_class,
+    NULL AS hammer_efficiency_percent, NULL AS borehole_diameter_mm,
+    NULL AS casing_diameter_mm
+FROM cpt c
+JOIN record r ON r.record_id = c.record_id
+{_CONTEXT_JOINS}
+WHERE r.source = 'nzgd'
+"""
+
+_BOREHOLE_SQL = f"""
+SELECT {_RECORD_COLUMNS},
+    'BH' AS type_prefix, 'borehole' AS test_kind,
+    b.borehole_id AS test_id, NULL AS cpt_id, b.borehole_id,
+    b.source_file, s.min_depth_m, s.max_depth_m, s.reading_count,
+    b.measured_gwl_m, NULL AS measured_gwl_kind, NULL AS assumed_gwl_m,
+    NULL AS assumed_gwl_kind, NULL AS predrill_depth_m, NULL AS collapse_depth_m,
+    NULL AS cone_area_ratio, NULL AS termination_class,
+    b.hammer_efficiency_percent, b.borehole_diameter_mm, b.casing_diameter_mm
+FROM borehole b
+JOIN (
+    SELECT borehole_id,
+           min(depth_m) AS min_depth_m,
+           max(depth_m) AS max_depth_m,
+           count(*) AS reading_count
+    FROM spt_test
+    GROUP BY borehole_id
+) s ON s.borehole_id = b.borehole_id
+JOIN record r ON r.record_id = b.record_id
+{_CONTEXT_JOINS}
+WHERE r.source = 'nzgd'
+"""
+
+_ESTIMATE_SQL = """
+SELECT test_kind, test_id, vs_method, vs30_method, vs30_m_per_s, ln_stddev
+FROM vs30.vs30_estimate
+WHERE outcome = 'estimated'
+  AND vs_method IN (?, ?)
+  AND vs30_method IN ('direct', ?)
+"""
+
+
+def vs30_methods(conn: sqlite3.Connection, kind: str) -> list[str]:
+    """Give the Vs30 methods of one kind, in the order of the table.
+
+    Parameters
+    ----------
+    conn : sqlite3.Connection
+        A connection from ``data.open_data``.
+    kind : str
+        ``"cpt to vs"`` or ``"spt to vs"``.
+
+    Returns
+    -------
+    list[str]
+        The names of the methods.
+    """
+    rows = conn.execute(
+        "SELECT method FROM vs30.vs30_method WHERE kind = ? ORDER BY rowid", (kind,)
+    )
+    return [row[0] for row in rows]
+
+
+def _check_option(value: str, allowed: list[str] | tuple[str, ...]) -> None:
+    if value not in allowed:
+        raise ValueError(f"Unknown option: {value}")
+
+
+def _best_estimates(
+    conn: sqlite3.Connection, cpt_method: str, spt_method: str, boore_method: str
+) -> pd.DataFrame:
+    """Give one estimate for each test: the direct one if there is one, else Boore's."""
+    estimates = pd.read_sql_query(
+        _ESTIMATE_SQL, conn, params=(cpt_method, spt_method, boore_method)
+    )
+    chosen = np.where(estimates["test_kind"] == "cpt", cpt_method, spt_method)
+    estimates = estimates[estimates["vs_method"] == chosen].copy()
+    estimates["_rank"] = (estimates["vs30_method"] != "direct").astype(int)
+    estimates = estimates.sort_values(["test_kind", "test_id", "_rank"])
+    estimates = estimates.drop_duplicates(["test_kind", "test_id"])
+    return estimates[
+        ["test_kind", "test_id", "vs30_method", "vs30_m_per_s", "ln_stddev"]
+    ].rename(columns={"vs30_m_per_s": "vs30", "ln_stddev": "vs30_ln_stddev"})
+
+
+def map_tests(
+    conn: sqlite3.Connection, cpt_vs_method: str, spt_vs_method: str, boore_method: str
+) -> pd.DataFrame:
+    """Give one row for each sounding and each borehole with an SPT test.
+
+    Only records of source ``nzgd`` are included. The Vs30 of a test is the
+    ``direct`` estimate of the chosen correlation if there is one, else the
+    estimate of ``boore_method``, else empty.
+
+    Parameters
+    ----------
+    conn : sqlite3.Connection
+        A connection from ``data.open_data``.
+    cpt_vs_method : str
+        The correlation used for soundings.
+    spt_vs_method : str
+        The correlation used for boreholes.
+    boore_method : str
+        One of ``BOORE_METHODS``.
+
+    Returns
+    -------
+    pd.DataFrame
+        A column for every field of ``FIELDS`` and also ``record_id``.
+
+    Raises
+    ------
+    ValueError
+        If a method is not one of those the database knows for its kind.
+    """
+    _check_option(cpt_vs_method, vs30_methods(conn, "cpt to vs"))
+    _check_option(spt_vs_method, vs30_methods(conn, "spt to vs"))
+    _check_option(boore_method, BOORE_METHODS)
+
+    tests = pd.read_sql_query(_CPT_SQL + " UNION ALL " + _BOREHOLE_SQL, conn)
+    # The estimates are read with one query and joined here, because joining
+    # them inside SQLite makes it scan all the estimates for each test.
+    estimates = _best_estimates(conn, cpt_vs_method, spt_vs_method, boore_method)
+    tests = tests.merge(estimates, on=["test_kind", "test_id"], how="left")
+
+    tests["record_name"] = tests["type_prefix"] + "_" + tests["nzgd_id"].astype(str)
+    # A column that is empty for one kind of test may come back as text type.
+    for name in NUMBER_FIELDS & set(tests.columns):
+        tests[name] = pd.to_numeric(tests[name], errors="coerce")
+    tests["gwl_residual"] = tests["measured_gwl_m"] - tests["westerhoff_2018_gwl"]
+    vs30 = tests["vs30"]
+    foster = tests["foster_2019_vs30"]
+    tests["vs30_available"] = np.isfinite(vs30) & (vs30 > 0)
+    both = (vs30 > 0) & (foster > 0)
+    tests["vs30_log_residual"] = np.log(vs30.where(both)) - np.log(foster.where(both))
+    for name in TEXT_FIELDS:
+        tests[name] = tests[name].astype("str")
+    for name in _ID_COLUMNS:
+        tests[name] = tests[name].astype("Int64")
+    tests["vs30_available"] = tests["vs30_available"].astype(bool)
+    columns = ["record_id"] + [field.name for field in FIELDS]
+    return tests[columns]
+
+
+def record(conn: sqlite3.Connection, nzgd_id: int) -> dict | None:
+    """Give the facts of one record, or None if no record has that NZGD number.
+
+    Parameters
+    ----------
+    conn : sqlite3.Connection
+        A connection from ``data.open_data``.
+    nzgd_id : int
+        The NZGD number of the record.
+
+    Returns
+    -------
+    dict or None
+        The record, with a missing value as None.
+    """
+    cursor = conn.execute(
+        f"""
+        SELECT {_RECORD_COLUMNS},
+            r.source_status,
+            (SELECT CAST(t.source_record_id AS INTEGER) FROM record t
+             WHERE t.record_id = r.merged_into_record_id) AS merged_into_nzgd_id,
+            EXISTS (SELECT 1 FROM cpt WHERE cpt.record_id = r.record_id) AS has_cpt,
+            EXISTS (SELECT 1 FROM borehole WHERE borehole.record_id = r.record_id)
+                AS has_borehole
+        FROM record r
+        {_CONTEXT_JOINS}
+        WHERE r.source = 'nzgd' AND CAST(r.source_record_id AS INTEGER) = ?
+        """,
+        (nzgd_id,),
+    )
+    row = cursor.fetchone()
+    if row is None:
+        return None
+    found = dict(zip([column[0] for column in cursor.description], row))
+    has_cpt = found.pop("has_cpt")
+    has_borehole = found.pop("has_borehole")
+    if has_cpt:
+        prefix = "CPT"
+    elif has_borehole:
+        prefix = "BH"
+    else:
+        prefix = found["source_type"]
+    found["record_name"] = f"{prefix}_{found['nzgd_id']}"
+    return found
+
+
+def place_names(conn: sqlite3.Connection) -> dict[str, list[str]]:
+    """Give the distinct place names of each level, sorted, without empties.
+
+    Parameters
+    ----------
+    conn : sqlite3.Connection
+        A connection from ``data.open_data``.
+
+    Returns
+    -------
+    dict[str, list[str]]
+        The keys are ``region``, ``district``, ``city`` and ``suburb``.
+    """
+    names = {}
+    for level in ("region", "district", "city", "suburb"):
+        rows = conn.execute(
+            f"SELECT DISTINCT {level} FROM context.record_place_name "
+            f"WHERE {level} IS NOT NULL ORDER BY {level}"
+        )
+        names[level] = [row[0] for row in rows]
+    return names

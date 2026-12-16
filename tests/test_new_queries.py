@@ -1,0 +1,150 @@
+import math
+import sqlite3
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+from geotech_data_explorer import data, fields, queries
+
+DEFAULTS = ("andrus_2007_pleistocene", "brandenberg_2010", "boore_2004")
+
+
+@pytest.fixture
+def conn(data_dir: Path):
+    with data.open_data(data_dir) as connection:
+        yield connection
+
+
+def by_test(frame: pd.DataFrame, column: str):
+    return frame.set_index("test_id")[column].dropna().to_dict()
+
+
+def test_there_are_44_fields_and_each_is_a_column_of_the_map(conn: sqlite3.Connection):
+    assert len(fields.FIELDS) == 44
+    assert len(fields.TEXT_FIELDS) == 17 and len(fields.NUMBER_FIELDS) == 26
+    assert fields.BOOL_FIELDS == {"vs30_available"}
+    frame = queries.map_tests(conn, *DEFAULTS)
+    assert {field.name for field in fields.FIELDS} <= set(frame.columns)
+
+
+def test_the_methods_of_a_kind(conn: sqlite3.Connection):
+    assert queries.vs30_methods(conn, "cpt to vs") == [
+        "andrus_2007_pleistocene",
+        "mcgann_2015",
+    ]
+    assert queries.vs30_methods(conn, "spt to vs") == ["brandenberg_2010", "kwak_2015"]
+
+
+def test_the_map_has_every_sounding_and_every_borehole_with_a_test(
+    conn: sqlite3.Connection,
+):
+    frame = queries.map_tests(conn, *DEFAULTS)
+    assert sorted(frame["test_id"]) == [
+        20000001,
+        20000002,
+        20000003,
+        30000001,
+        30000003,
+    ]
+    assert frame["nzgd_id"].nunique() == 4
+    assert by_test(frame, "record_name") == {
+        20000001: "CPT_1001",
+        20000002: "CPT_1001",
+        20000003: "CPT_1003",
+        30000001: "BH_1002",
+        30000003: "BH_1006",
+    }
+    assert by_test(frame, "max_depth_m")[30000001] == 4.5
+    assert by_test(frame, "reading_count")[30000001] == 3
+
+
+def test_direct_stands_before_the_chosen_boore_method(conn: sqlite3.Connection):
+    frame = queries.map_tests(conn, *DEFAULTS)
+    assert by_test(frame, "vs30") == {20000001: 200.0, 20000002: 300.0}
+    assert by_test(frame, "vs30_method") == {20000001: "boore_2004", 20000002: "direct"}
+    assert by_test(frame, "vs30_ln_stddev") == {20000001: 0.2, 20000002: 0.1}
+    assert int(frame["vs30_available"].sum()) == 2
+
+
+def test_the_boore_choice_changes_which_tests_have_an_estimate(
+    conn: sqlite3.Connection,
+):
+    frame = queries.map_tests(
+        conn, "andrus_2007_pleistocene", "brandenberg_2010", "boore_2011"
+    )
+    assert by_test(frame, "vs30") == {20000001: 240.0, 20000002: 300.0, 30000001: 220.0}
+
+
+def test_the_correlation_choice_changes_the_values(conn: sqlite3.Connection):
+    frame = queries.map_tests(conn, "mcgann_2015", "kwak_2015", "boore_2004")
+    assert by_test(frame, "vs30") == {20000001: 210.0, 20000002: 310.0, 30000001: 190.0}
+
+
+def test_the_residuals(conn: sqlite3.Connection):
+    frame = queries.map_tests(conn, *DEFAULTS)
+    assert by_test(frame, "gwl_residual") == {
+        20000001: pytest.approx(0.5),
+        30000001: pytest.approx(1.3),
+    }
+    assert by_test(frame, "vs30_log_residual") == {
+        20000001: pytest.approx(math.log(200 / 250)),
+        20000002: pytest.approx(math.log(300 / 250)),
+    }
+
+
+@pytest.mark.parametrize(
+    "choice",
+    [
+        ("nope", "brandenberg_2010", "boore_2004"),
+        ("andrus_2007_pleistocene", "nope", "boore_2004"),
+        ("andrus_2007_pleistocene", "brandenberg_2010", "direct"),
+        ("brandenberg_2010", "brandenberg_2010", "boore_2004"),
+    ],
+)
+def test_an_unknown_method_is_refused(
+    conn: sqlite3.Connection, choice: tuple[str, str, str]
+):
+    with pytest.raises(ValueError, match="Unknown option"):
+        queries.map_tests(conn, *choice)
+
+
+def test_a_record_without_site_context_stays(data_dir: Path):
+    with sqlite3.connect(data_dir / "site_context.db") as writable:
+        writable.execute("DELETE FROM record_place_name WHERE record_id = 10000001")
+        writable.execute("DELETE FROM record_model_value WHERE record_id = 10000001")
+    with data.open_data(data_dir) as conn:
+        frame = queries.map_tests(conn, *DEFAULTS)
+    row = frame.set_index("test_id").loc[20000001]
+    assert len(frame) == 5 and row["vs30"] == 200.0
+    assert all(
+        math.isnan(row[name])
+        for name in ("foster_2019_vs30", "vs30_log_residual", "gwl_residual")
+    )
+    assert row["region"] is None or row["region"] != row["region"]
+
+
+def test_a_record(conn: sqlite3.Connection):
+    found = queries.record(conn, 1001)
+    assert (found["record_id"], found["record_name"], found["investigation_date"]) == (
+        10000001,
+        "CPT_1001",
+        "2020-03-04",
+    )
+    assert (
+        found["district"],
+        found["foster_2019_vs30"],
+        found["merged_into_nzgd_id"],
+    ) == ("Christchurch City", 250.0, None)
+    assert queries.record(conn, 1002)["record_name"] == "BH_1002"
+    assert queries.record(conn, 1007)["record_name"] == "DMT_1007"
+    assert queries.record(conn, 1005)["merged_into_nzgd_id"] == 1001
+    assert queries.record(conn, 1003)["investigation_name"] is None
+    assert queries.record(conn, 1003)["foster_2019_vs30"] is None
+    assert queries.record(conn, 9999) is None
+
+
+def test_the_place_names(conn: sqlite3.Connection):
+    names = queries.place_names(conn)
+    assert names["region"] == ["Canterbury", "North Auckland", "Wellington"]
+    assert names["suburb"] == ["Central City", "Te Aro"]
