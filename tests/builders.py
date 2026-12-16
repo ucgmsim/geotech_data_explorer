@@ -261,6 +261,9 @@ def insert(conn: sqlite3.Connection, table: str, row: dict) -> None:
 def open_new(path: Path, schema_file: str) -> sqlite3.Connection:
     """Make an empty database of the tables in a schema file."""
     conn = sqlite3.connect(path)
+    # A database of the tests need not survive a crash of the machine, and
+    # waiting for the disk on every statement made the tests very slow.
+    conn.execute("PRAGMA synchronous = OFF")
     conn.executescript((FIXTURES / schema_file).read_text())
     conn.execute("PRAGMA foreign_keys = ON")
     return conn

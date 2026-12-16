@@ -5,6 +5,7 @@ import plotly
 import pytest
 from builders import BUILD_ID, make_data_dir
 from flask.testing import FlaskClient
+from plotly_escapes import undo_plotly_escapes
 
 from geotech_data_explorer import create_app, data, filters
 
@@ -41,8 +42,10 @@ def test_the_map_page(client: FlaskClient):
         in text
     )
     assert "Database built on 2 January 2026 with geotech_extract 1.0.0" in text
+    links = undo_plotly_escapes(text)
     assert (
-        "/record/1001#cpt-20000001" in text and "/record/1002#borehole-30000001" in text
+        "/record/1001#cpt-20000001" in links
+        and "/record/1002#borehole-30000001" in links
     )
     assert "hammer" not in text.lower()
 
@@ -123,9 +126,8 @@ def test_live_validation_accepts_every_field(client: FlaskClient):
 def test_source_text_is_escaped(client: FlaskClient):
     text = page(client).get_data(as_text=True)
     assert "BH_1006 <b>.pdf" not in text
-    assert (
-        "BH_1006 &lt;b&gt;.pdf" in text or "BH_1006 \\u0026lt;b\\u0026gt;.pdf" in text
-    )
+    # Escaped once by html.escape before it went into the figure.
+    assert "BH_1006 &lt;b&gt;.pdf" in undo_plotly_escapes(text)
 
 
 # The tests below are carried over from the tests of the old app.
@@ -206,10 +208,10 @@ def test_mounted_urls_and_matching_plotly(client: FlaskClient):
     assert response.status_code == 200
     assert 'hx-get="/nzgd/validate"' in response.text
     assert f"/nzgd/assets/plotly-{plotly.__version__}.min.js" in response.text
-    assert "/nzgd/record/1001#cpt-20000001" in response.text
-    javascript = client.get(f"/assets/plotly-{plotly.__version__}.min.js")
-    assert javascript.status_code == 200
-    assert javascript.mimetype == "text/javascript"
+    assert "/nzgd/record/1001#cpt-20000001" in undo_plotly_escapes(response.text)
+    with client.get(f"/assets/plotly-{plotly.__version__}.min.js") as javascript:
+        assert javascript.status_code == 200
+        assert javascript.mimetype == "text/javascript"
     assert client.get("/assets/plotly-unknown.min.js").status_code == 404
 
 

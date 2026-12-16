@@ -200,15 +200,12 @@ def index():
         unmapped_tests=len(frame) - mapped_tests,
         histogram_missing=histogram_missing,
         histogram_count=len(frame) - histogram_missing,
-        # Plotly writes "/" as "\u002f" in the figure's data. It keeps "<" and
-        # ">" escaped, so a plain "/" cannot end the script early, and the
-        # page then holds each marker's link as written.
         map=map_plot.to_html(
             full_html=False,
             include_plotlyjs=False,
             default_height="75vh",
             config={"responsive": True},
-        ).replace("\\u002f", "/"),
+        ),
         hist_plot=histogram.to_html(
             full_html=False,
             include_plotlyjs=False,
