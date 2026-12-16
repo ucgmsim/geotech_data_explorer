@@ -1,10 +1,10 @@
 **
 !pyproject.toml
 !readme.md
-!nzgd_map/
-!nzgd_map/**
-nzgd_map/**/__pycache__/
-nzgd_map/**/*.pyc
+!geotech_data_explorer/
+!geotech_data_explorer/**
+geotech_data_explorer/**/__pycache__/
+geotech_data_explorer/**/*.pyc
 !docker/
 !docker/Dockerfile
 !docker/requirements.txt

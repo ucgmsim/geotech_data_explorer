@@ -7,7 +7,7 @@ import pytest
 from flask import Flask
 from flask.testing import FlaskClient
 
-from nzgd_map import create_app
+from geotech_data_explorer import create_app
 
 
 def _insert(conn: sqlite3.Connection, table: str, rows: list[dict]):

@@ -38,7 +38,7 @@ def create_app(
         raise RuntimeError("Set SECRET_KEY in the environment or instance/config.py.")
 
     # import our views and register them with the app.
-    from nzgd_map import records, views
+    from geotech_data_explorer import records, views
 
     app.register_blueprint(views.bp)
     app.register_blueprint(records.bp)

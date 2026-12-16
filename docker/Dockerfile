@@ -13,7 +13,7 @@ WORKDIR /src
 COPY docker/requirements.txt /src/docker/requirements.txt
 RUN python -m pip wheel --wheel-dir /wheels -r docker/requirements.txt
 COPY pyproject.toml readme.md /src/
-COPY nzgd_map /src/nzgd_map
+COPY geotech_data_explorer /src/geotech_data_explorer
 RUN python -m pip wheel --no-deps --wheel-dir /wheels .
 
 FROM python:3.12-slim-bookworm
@@ -25,10 +25,10 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends nginx libpcre2-8-0 tini \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /wheels /wheels
-RUN python -m pip install --no-cache-dir --no-index --find-links=/wheels nzgd_map uwsgi \
+RUN python -m pip install --no-cache-dir --no-index --find-links=/wheels geotech_data_explorer uwsgi \
     && rm -rf /wheels \
-    && mkdir -p /data /usr/local/var/nzgd_map-instance \
-    && chown nobody:www-data /usr/local/var/nzgd_map-instance
+    && mkdir -p /data /usr/local/var/geotech_data_explorer-instance \
+    && chown nobody:www-data /usr/local/var/geotech_data_explorer-instance
 
 COPY docker/nzgd.ini /nzgd.ini
 COPY docker/nginx.conf /etc/nginx/nginx.conf

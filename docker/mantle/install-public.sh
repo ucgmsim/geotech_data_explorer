@@ -160,10 +160,10 @@ fi
     --env NZGD_DATABASE_PATH=/data/nzgd.db \
     --mount "type=bind,source=$deployment_database,target=/data/nzgd.db,readonly" \
     --mount "type=bind,source=$deployment_base/$NZGD_MAP_STATIONS_NAME,target=/data/geonet.ll,readonly" \
-    --mount "type=bind,source=$deployment_release/config.py,target=/usr/local/var/nzgd_map-instance/config.py,readonly" \
+    --mount "type=bind,source=$deployment_release/config.py,target=/usr/local/var/geotech_data_explorer-instance/config.py,readonly" \
     --entrypoint python "$NZGD_MAP_IMAGE_ID" -c '
-from nzgd_map import create_app
-from nzgd_map.views import load_geonet_stations
+from geotech_data_explorer import create_app
+from geotech_data_explorer.views import load_geonet_stations
 app = create_app()
 assert app.config["SESSION_COOKIE_SECURE"] is True
 assert app.config["LAST_NZGD_RETRIEVAL_DATE"] == "9 July 2026"

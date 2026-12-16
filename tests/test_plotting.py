@@ -4,9 +4,9 @@ from pathlib import Path
 
 import pandas as pd
 
-from nzgd_map import plotting
-from nzgd_map import query_sqlite_db as queries
-from nzgd_map.database import open_database
+from geotech_data_explorer import plotting
+from geotech_data_explorer import query_sqlite_db as queries
+from geotech_data_explorer.database import open_database
 
 
 def test_unavailable_markers_and_shared_size_scale(database_path: Path):

@@ -6,8 +6,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from nzgd_map import query_sqlite_db as queries
-from nzgd_map.database import open_database
+from geotech_data_explorer import query_sqlite_db as queries
+from geotech_data_explorer.database import open_database
 
 
 def _map_data(

@@ -94,7 +94,7 @@ preview_backend=$("${preview_docker[@]}" create --pull never \
     --network "$preview_network" --network-alias nzgd-backend \
     --env-file "$preview_tmp/environment" \
     --mount "type=bind,source=$preview_db,target=/data/nzgd.db,readonly" \
-    --mount "type=bind,source=$preview_tmp/config.py,target=/usr/local/var/nzgd_map-instance/config.py,readonly" \
+    --mount "type=bind,source=$preview_tmp/config.py,target=/usr/local/var/geotech_data_explorer-instance/config.py,readonly" \
     "$preview_image")
 "${preview_docker[@]}" start "$preview_backend" >/dev/null
 echo "Waiting for the application and database checks..."

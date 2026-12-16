@@ -9,9 +9,9 @@ import pandas as pd
 import pytest
 from flask.testing import FlaskClient
 
-from nzgd_map import filters
-from nzgd_map import query_sqlite_db as queries
-from nzgd_map.database import open_database
+from geotech_data_explorer import filters
+from geotech_data_explorer import query_sqlite_db as queries
+from geotech_data_explorer.database import open_database
 
 
 @pytest.fixture

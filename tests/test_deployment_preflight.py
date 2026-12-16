@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from nzgd_map import create_app
+from geotech_data_explorer import create_app
 
 INSTALLER = Path(__file__).resolve().parents[1] / "docker/mantle/install-public.sh"
 
@@ -31,7 +31,7 @@ def test_installer_checks_default_stations_in_a_request_context(
         },
         instance_path=str(tmp_path / "instance"),
     )
-    monkeypatch.setattr("nzgd_map.create_app", lambda: app)
+    monkeypatch.setattr("geotech_data_explorer.create_app", lambda: app)
     # Execute the actual Python passed to the diagnostic container, so shell
     # edits cannot silently bypass or duplicate the application check in tests.
     command = INSTALLER.read_text().split(

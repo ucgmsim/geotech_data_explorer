@@ -1,9 +1,9 @@
 ## Introduction
 
-This repository contains the source code for the `nzgd_map` package. This is a web application
+This repository contains the source code for the `geotech_data_explorer` package. This is a web application
 that enables access to analysis-ready data products derived from data hosted on the [New Zealand Geotechnical 
 Database (NZGD)](https://nzgd.org.nz/). This repository also contains files for building a Docker image that can be used to run the
-`nzgd_map` package in a containerized environment.
+`geotech_data_explorer` package in a containerized environment.
 
 ## Local development
 
@@ -19,7 +19,7 @@ source .venv/bin/activate
 python -m pip install -e '.[test]'
 export NZGD_DATABASE_PATH=/path/to/uc_nzgd_v0p8p2_20260709_deduped.db
 export SECRET_KEY="$(python -c 'import secrets; print(secrets.token_hex(32))')"
-flask --app nzgd_map:create_app run --host 127.0.0.1
+flask --app geotech_data_explorer:create_app run --host 127.0.0.1
 ```
 
 Open <http://127.0.0.1:5000>. The app opens the database in read-only mode; the
@@ -36,9 +36,9 @@ notes for keys and precedence.
 Run the checks with:
 
 ```bash
-python -m pytest --cov=nzgd_map --cov-report=term-missing --cov-fail-under=95 tests
-ruff check nzgd_map tests
-ruff format --check nzgd_map tests
+python -m pytest --cov=geotech_data_explorer --cov-report=term-missing --cov-fail-under=95 tests
+ruff check geotech_data_explorer tests
+ruff format --check geotech_data_explorer tests
 ```
 
 The tests create small synthetic databases using the current schema; they do not

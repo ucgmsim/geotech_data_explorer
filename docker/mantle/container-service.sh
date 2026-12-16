@@ -52,7 +52,7 @@ case "${1:-}" in
             --env NZGD_DATABASE_PATH=/data/nzgd.db \
             --mount "type=bind,source=$service_base/$NZGD_MAP_DATABASE_NAME,target=/data/nzgd.db,readonly" \
             --mount "type=bind,source=$service_base/$NZGD_MAP_STATIONS_NAME,target=/data/geonet.ll,readonly" \
-            --mount "type=bind,source=$service_release/config.py,target=/usr/local/var/nzgd_map-instance/config.py,readonly" \
+            --mount "type=bind,source=$service_release/config.py,target=/usr/local/var/geotech_data_explorer-instance/config.py,readonly" \
             "$NZGD_MAP_IMAGE_ID"
         ;;
     healthy)

@@ -145,7 +145,7 @@ def test_run_uses_pinned_image_read_only_mounts_and_private_key_file(
     assert any("target=/data/nzgd.db," in mount for mount in mounts)
     assert any("target=/data/geonet.ll," in mount for mount in mounts)
     assert any(
-        "target=/usr/local/var/nzgd_map-instance/config.py," in mount
+        "target=/usr/local/var/geotech_data_explorer-instance/config.py," in mount
         for mount in mounts
     )
 

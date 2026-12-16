@@ -15,7 +15,7 @@ import pytest
 from flask import Flask, template_rendered
 from flask.testing import FlaskClient
 
-from nzgd_map import constants, filters
+from geotech_data_explorer import constants, filters
 
 
 @contextmanager

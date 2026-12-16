@@ -21,7 +21,7 @@ jobs:
 
       - name: Run tests
         run: |
-          python -m pytest --cov=nzgd_map --cov-report=html --cov-report=term-missing tests
+          python -m pytest --cov=geotech_data_explorer --cov-report=html --cov-report=term-missing tests
 
       - name: Upload coverage data
         uses: actions/upload-artifact@v4

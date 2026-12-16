@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from nzgd_map import create_app
-from nzgd_map.database import open_database
+from geotech_data_explorer import create_app
+from geotech_data_explorer.database import open_database
 
 
 def test_database_is_read_only_and_connection_is_closed(tmp_path: Path):
