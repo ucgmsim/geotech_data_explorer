@@ -4,6 +4,7 @@ import sqlite3
 from pathlib import Path
 
 import pytest
+from builders import make_data_dir
 from flask import Flask
 from flask.testing import FlaskClient
 
@@ -261,3 +262,9 @@ def app(database_path: Path, tmp_path: Path) -> Flask:
 @pytest.fixture
 def client(app: Flask) -> FlaskClient:
     return app.test_client()
+
+
+@pytest.fixture
+def data_dir(tmp_path: Path) -> Path:
+    """A folder with the three made-up databases of the new shape."""
+    return make_data_dir(tmp_path / "data")
