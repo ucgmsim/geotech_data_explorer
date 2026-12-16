@@ -10,47 +10,7 @@ import numpy as np
 import pandas as pd
 from pandas.api.types import is_bool_dtype, is_numeric_dtype
 
-TEXT_FIELDS = {
-    "record_name",
-    "report_kind",
-    "source_file",
-    "type_prefix",
-    "original_reference",
-    "original_investigation_name",
-    "record_created_on",
-    "record_last_modified_on",
-    "region",
-    "district",
-    "city",
-    "suburb",
-    "ground_water_level_method",
-    "termination_reason",
-}
-NUMBER_FIELDS = {
-    "nzgd_id",
-    "report_id",
-    "cpt_id",
-    "spt_id",
-    "vs30",
-    "vs30_stddev",
-    "latitude",
-    "longitude",
-    "model_vs30_foster_2019",
-    "model_vs30_stddev_foster_2019",
-    "model_gwl_westerhoff_2018",
-    "cpt_tip_net_area_ratio",
-    "extracted_gwl",
-    "deepest_depth",
-    "shallowest_depth",
-    "vs30_log_residual",
-    "gwl_residual",
-    "spt_efficiency",
-    "spt_borehole_diameter",
-    "spt_casing_diameter",
-    "type_number_code",
-    "predrill_depth_m",
-}
-QUERY_FIELDS = sorted(TEXT_FIELDS | NUMBER_FIELDS | {"vs30_available"})
+from .fields import BOOL_FIELDS, NUMBER_FIELDS, QUERY_FIELDS, TEXT_FIELDS
 
 
 class QueryError(ValueError):
@@ -66,7 +26,7 @@ def empty_query_frame() -> pd.DataFrame:
                     "str"
                     if field in TEXT_FIELDS
                     else "bool"
-                    if field == "vs30_available"
+                    if field in BOOL_FIELDS
                     else "float64"
                 )
             )
@@ -247,7 +207,7 @@ def _call(node: ast.Call, frame: pd.DataFrame):
     )
 
 
-def filter_reports(frame: pd.DataFrame, expression: str) -> pd.DataFrame:
+def filter_tests(frame: pd.DataFrame, expression: str) -> pd.DataFrame:
     """Apply comparisons, boolean logic and the explicitly supported column methods."""
     if not expression.strip():
         return frame.copy()

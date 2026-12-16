@@ -6,7 +6,7 @@
 <div class="layout-container">
     <section>
         <h1>CPT and SPT data extracted from NZGD records</h1>
-        <h4>Date of last update from NZGD: {{ date_of_last_nzgd_retrieval or 'Not provided' }}</h4>
+        <h4>Database built on {{ built_on }} with geotech_extract {{ package_version }}</h4>
         <p><a href="{{ url_for('views.query_help') }}" target="_blank" class="help-link">Need help with queries? Click
                 here
                 for examples and syntax</a></p>
@@ -19,19 +19,20 @@
             <form id="query-form" method="GET" action="{{url_for('views.index')}}">
                 <!-- Text input for a custom query, passed as the 'query' parameter in the URL -->
                 <input id="query-input" name="query" hx-get="{{ url_for('views.validate') }}" hx-trigger="keyup delay:300ms changed"
-                    hx-target="#error" placeholder="Filter reports, e.g. deepest_depth > 20"
+                    hx-target="#error" placeholder="Filter tests, e.g. max_depth_m > 20"
                     value="{{query or ''}}" />
                 <div id="error" role="alert">{% if error %}{% include 'error.html' %}{% endif %}</div>
 
-    <label for="availability-select">Reports to include</label>
+    <label for="availability-select">Tests to include</label>
     <select id="availability-select" name="vs30_availability">
         {% for value, label in availability_options %}
         <option value="{{ value }}" {% if value == selected_availability %}selected{% endif %}>{{ label }}</option>
         {% endfor %}
     </select>
 
-    <!-- Dropdown to select a vs30 correlation -->
-    <label for="vs30-correlation-select">Select a Vs-Vs30 correlation option</label>
+    <!-- Dropdown to select the Boore method for profiles shallower than 30 m -->
+    <label for="vs30-correlation-select">Vs30 of profiles shallower than 30 m</label>
+    <p>A profile that reaches 30 m always uses its direct average.</p>
     <select id="vs30-correlation-select" name="vs30_correlation">
         <!-- Populate dropdown options dynamically from the list of vs30_correlations -->
         {% for vs30_correlation_option in vs30_correlations %}
@@ -85,9 +86,8 @@
     </select>
 
                 <!-- Record count display -->
-                <div class="record-count">Showing {{ num_reports }} reports from {{ num_records }} NZGD records</div>
-                <p>{{ matching_reports }} reports match your query: {{ available_reports }} with a Vs30 estimate for the selected correlations; {{ unavailable_reports }} without.</p>
-                <p>SPT estimates use the Auto hammer option. Each report's detail page lists its estimation assumptions.</p>
+                <div class="record-count">Showing {{ num_tests }} tests from {{ num_records }} NZGD records</div>
+                <p>{{ matching_tests }} tests match your query: {{ available_tests }} with a Vs30 estimate for the selected correlations; {{ unavailable_tests }} without.</p>
 
                 <!-- Submit button to trigger a search -->
                 <button id="query-button">Update selection</button>
@@ -98,7 +98,7 @@
         <div class="histogram-column">
             <div class="histogram-container">
                 {{hist_plot | safe}}
-                <p>Histogram includes {{ histogram_count }} reports; {{ histogram_missing }} have no value for this parameter.</p>
+                <p>Histogram includes {{ histogram_count }} tests; {{ histogram_missing }} have no value for this parameter.</p>
             </div>
         </div>
     </div>
@@ -143,8 +143,8 @@
 
     <!-- Bottom row: Map spanning full width -->
     <div class="map-row">
-        <p>Click a marker to open its report. Marker size follows the absolute Vs30 log residual with Foster (2019), with a minimum visible size when the residual is unavailable. Grey markers have no value for the selected colour parameter.</p>
-        {% if unmapped_reports %}<p>{{ unmapped_reports }} reports have no usable coordinates and cannot be placed on the map.</p>{% endif %}
+        <p>Click a marker to open the page of its record at that test. Marker size follows the absolute Vs30 log residual with Foster (2019), with a minimum visible size when the residual is unavailable. Grey markers have no value for the selected colour parameter.</p>
+        {% if unmapped_tests %}<p>{{ unmapped_tests }} tests have no usable coordinates and cannot be placed on the map.</p>{% endif %}
         <section role="figure" id="map-plot-section">
             {{map | safe}}
             <!-- Render the Plotly map as raw HTML. 'safe' prevents auto-escaping of HTML content -->

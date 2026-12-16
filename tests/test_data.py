@@ -95,3 +95,19 @@ def test_the_connection_reads_all_three_and_writes_none(data_dir: Path) -> None:
         )
         with pytest.raises(sqlite3.OperationalError):
             conn.execute("DELETE FROM cpt")
+
+
+# The two tests below are carried over from the tests of the old database reader.
+
+
+def test_the_connection_is_closed_on_leaving(data_dir: Path) -> None:
+    with data.open_data(data_dir) as conn:
+        pass
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        conn.execute("SELECT 1")
+
+
+def test_a_missing_database_is_not_created(tmp_path: Path) -> None:
+    with pytest.raises(sqlite3.OperationalError), data.open_data(tmp_path):
+        pass
+    assert not (tmp_path / "curated.db").exists()

@@ -9,10 +9,20 @@ from geotech_data_explorer.fields import FIELDS, NUMBER_FIELDS, TEXT_FIELDS
 
 BOORE_METHODS = ("boore_2004", "boore_2011")
 
-# The columns that hold whole numbers and are empty for the other kind of test.
+# The columns that hold whole numbers. Of these, cpt_id is empty for a
+# borehole and borehole_id for a sounding.
 _ID_COLUMNS = ("nzgd_id", "test_id", "cpt_id", "borehole_id", "reading_count")
 
-_RECORD_COLUMNS = """
+# The models whose value at each record site_context.db holds.
+_MODELS = (
+    "foster_2019_vs30",
+    "foster_2019_vs30_stddev",
+    "westerhoff_2018_gwl",
+    "nlm_2025_gwl",
+    "nlm_2025_gwl_stddev",
+)
+
+_RECORD_FACTS = """
     r.record_id,
     CAST(r.source_record_id AS INTEGER) AS nzgd_id,
     r.source_type,
@@ -22,15 +32,29 @@ _RECORD_COLUMNS = """
     r.source_modified_at,
     r.latitude,
     r.longitude,
-    p.region, p.district, p.city, p.suburb,
+    p.region, p.district, p.city, p.suburb
+"""
+
+_RECORD_COLUMNS = (
+    _RECORD_FACTS
+    + """,
     m.foster_2019_vs30, m.foster_2019_vs30_stddev,
     m.westerhoff_2018_gwl, m.nlm_2025_gwl, m.nlm_2025_gwl_stddev
 """
+)
 
-_CONTEXT_JOINS = """
+_PLACE_JOIN = """
     LEFT JOIN context.record_place_name p ON p.record_id = r.record_id
+"""
+
+# The view record_model_values adds up the whole of record_model_value. That
+# suits the map, which reads every record; record() reads its one record's rows.
+_CONTEXT_JOINS = (
+    _PLACE_JOIN
+    + """
     LEFT JOIN context.record_model_values m ON m.record_id = r.record_id
 """
+)
 
 _CPT_SQL = f"""
 SELECT {_RECORD_COLUMNS},
@@ -163,7 +187,7 @@ def map_tests(
     tests = tests.merge(estimates, on=["test_kind", "test_id"], how="left")
 
     tests["record_name"] = tests["type_prefix"] + "_" + tests["nzgd_id"].astype(str)
-    # A column that is empty for one kind of test may come back as text type.
+    # A column with no value at all comes back as plain objects full of None.
     for name in NUMBER_FIELDS & set(tests.columns):
         tests[name] = pd.to_numeric(tests[name], errors="coerce")
     tests["gwl_residual"] = tests["measured_gwl_m"] - tests["westerhoff_2018_gwl"]
@@ -176,7 +200,6 @@ def map_tests(
         tests[name] = tests[name].astype("str")
     for name in _ID_COLUMNS:
         tests[name] = tests[name].astype("Int64")
-    tests["vs30_available"] = tests["vs30_available"].astype(bool)
     columns = ["record_id"] + [field.name for field in FIELDS]
     return tests[columns]
 
@@ -196,9 +219,11 @@ def record(conn: sqlite3.Connection, nzgd_id: int) -> dict | None:
     dict or None
         The record, with a missing value as None.
     """
+    # Matching the number as text uses the unique index of (source,
+    # source_record_id); NZGD's numbers are written without leading zeros.
     cursor = conn.execute(
         f"""
-        SELECT {_RECORD_COLUMNS},
+        SELECT {_RECORD_FACTS},
             r.source_status,
             (SELECT CAST(t.source_record_id AS INTEGER) FROM record t
              WHERE t.record_id = r.merged_into_record_id) AS merged_into_nzgd_id,
@@ -206,15 +231,23 @@ def record(conn: sqlite3.Connection, nzgd_id: int) -> dict | None:
             EXISTS (SELECT 1 FROM borehole WHERE borehole.record_id = r.record_id)
                 AS has_borehole
         FROM record r
-        {_CONTEXT_JOINS}
-        WHERE r.source = 'nzgd' AND CAST(r.source_record_id AS INTEGER) = ?
+        {_PLACE_JOIN}
+        WHERE r.source = 'nzgd' AND r.source_record_id = ?
         """,
-        (nzgd_id,),
+        (str(nzgd_id),),
     )
     row = cursor.fetchone()
     if row is None:
         return None
     found = dict(zip([column[0] for column in cursor.description], row))
+    values = dict(
+        conn.execute(
+            "SELECT model, value FROM context.record_model_value WHERE record_id = ?",
+            (found["record_id"],),
+        ).fetchall()
+    )
+    for model in _MODELS:
+        found[model] = values.get(model)
     has_cpt = found.pop("has_cpt")
     has_borehole = found.pop("has_borehole")
     if has_cpt:

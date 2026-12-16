@@ -3,37 +3,62 @@
 from pathlib import Path
 
 import pandas as pd
+import pytest
 
-from geotech_data_explorer import plotting
-from geotech_data_explorer import query_sqlite_db as queries
-from geotech_data_explorer.database import open_database
+from geotech_data_explorer import data, plotting, queries
 
 
-def test_unavailable_markers_and_shared_size_scale(database_path: Path):
-    with open_database(database_path) as conn:
-        frame = queries.all_vs30s_given_correlations(
-            "boore_2004",
-            "andrus_2007_pleistocene",
-            "brandenberg_2010",
-            "Auto",
-            conn,
-            include_unestimated=True,
+@pytest.fixture
+def map_frame(data_dir: Path) -> pd.DataFrame:
+    with data.open_data(data_dir) as conn:
+        frame = queries.map_tests(
+            conn, "andrus_2007_pleistocene", "brandenberg_2010", "boore_2004"
         )
-    frame["report_url"] = "/record"
-    stations = pd.DataFrame(columns=["lat", "lon", "name"])
-    figure, mapped = plotting.map_figure(frame, "vs30", stations)
-    assert mapped == 8
+    frame["test_url"] = "/record"
+    return frame
+
+
+STATIONS = pd.DataFrame(columns=["lat", "lon", "name"])
+
+
+def test_unavailable_markers_and_shared_size_scale(map_frame: pd.DataFrame):
+    figure, mapped = plotting.map_figure(map_frame, "vs30", STATIONS)
+    assert mapped == 5
     missing, available = figure.data
-    assert len(missing.lat) == len(available.lat) == 4
+    assert len(missing.lat) == 3 and len(available.lat) == 2
     assert all(0 < size <= missing.marker.sizeref for size in missing.marker.size)
     assert missing.marker.sizeref == available.marker.sizeref
     assert missing.marker.sizemin == available.marker.sizemin == 4
 
-    # Filtering to reports without estimates still produces visible minimum
+    # Filtering to tests without estimates still produces visible minimum
     # markers and avoids zero/NaN size references.
     figure, mapped = plotting.map_figure(
-        frame.loc[~frame.vs30_available], "vs30", stations
+        map_frame.loc[~map_frame.vs30_available], "vs30", STATIONS
     )
-    assert mapped == 4
+    assert mapped == 3
     assert figure.data[0].marker.sizeref > 0
     assert figure.data[0].marker.sizemin == 4
+
+
+def test_the_hover_text_names_the_test_and_the_method(map_frame: pd.DataFrame):
+    figure, _ = plotting.map_figure(map_frame, "type_prefix", STATIONS)
+    hover = {row[1]: row for trace in figure.data for row in trace.customdata.tolist()}
+    assert hover["Sounding 20000001"][2:5] == [
+        "CPT_1001_a.xlsx",
+        "15.00",
+        "200.00 m/s (boore_2004)",
+    ]
+    assert hover["Sounding 20000002"][4] == "300.00 m/s (direct)"
+    assert hover["Borehole 30000001"][4] == "Unavailable for selected correlations"
+    assert hover["Borehole 30000003"][2] == "BH_1006 &lt;b&gt;.pdf"
+
+
+# Carried over from the tests of the old app: an extreme Vs30 limits the colour
+# scale only; the histogram and the hover keep the value as it is.
+def test_an_extreme_vs30_limits_only_the_colour_scale(map_frame: pd.DataFrame):
+    map_frame.loc[map_frame["test_id"] == 20000002, "vs30"] = 100000.0
+    figure, _ = plotting.map_figure(map_frame, "vs30", STATIONS)
+    assert figure.layout.coloraxis.cmax < 100000.0
+    assert "100000.00 m/s (direct)" in [row[4] for row in figure.data[1].customdata]
+    histogram, missing = plotting.histogram_figure(map_frame, "vs30")
+    assert sorted(histogram.data[0].x) == [200.0, 100000.0] and missing == 3

@@ -9,60 +9,53 @@ import pandas as pd
 import pytest
 from flask.testing import FlaskClient
 
-from geotech_data_explorer import filters
-from geotech_data_explorer import query_sqlite_db as queries
-from geotech_data_explorer.database import open_database
+from geotech_data_explorer import data, fields, filters, queries
 
 
 @pytest.fixture
-def reports(database_path: Path) -> pd.DataFrame:
-    with open_database(database_path) as conn:
-        return queries.all_vs30s_given_correlations(
-            "boore_2004",
-            "andrus_2007_pleistocene",
-            "brandenberg_2010",
-            "Auto",
-            conn,
-            include_unestimated=True,
+def map_frame(data_dir: Path) -> pd.DataFrame:
+    with data.open_data(data_dir) as conn:
+        return queries.map_tests(
+            conn, "andrus_2007_pleistocene", "brandenberg_2010", "boore_2004"
         )
 
 
 @pytest.mark.parametrize(
     "expression, count",
     [
-        ("vs30 > 90000", 1),
-        ("vs30 >= 200 & vs30 <= 300", 3),
-        ('(vs30 > 200) & (region == "Canterbury")', 3),
-        ('type_prefix == "BH" and vs30_available', 2),
-        ("~vs30_available", 4),
-        ("vs30_available == False", 4),
-        ('region in ["Canterbury", "Auckland"]', 8),
-        ('region.isin(["Canterbury"])', 8),
-        ('region.str.contains("CAN", case=False)', 8),
+        ("vs30 > 250", 1),
+        ("vs30 >= 200 & vs30 <= 300", 2),
+        ('(vs30 > 200) & (region == "Canterbury")', 1),
+        ('type_prefix == "CPT" and vs30_available', 2),
+        ("~vs30_available", 3),
+        ("vs30_available == False", 3),
+        ('region in ["Canterbury", "Wellington"]', 4),
+        ('region.isin(["Canterbury"])', 3),
+        ('region.str.contains("CAN", case=False)', 3),
         ('region.str.contains("Can.*")', 0),
-        ('source_file.str.endswith(".pdf")', 3),
-        ('region.str.startswith("Can")', 8),
-        ("vs30.between(200, 300)", 3),
-        ("vs30_log_residual.abs() > 0.1", 2),
-        ("100 < vs30 < 300", 2),
-        ("extracted_gwl.isna()", 6),
-        ("extracted_gwl.notna()", 2),
-        ("vs30_stddev.abs() > 0", 0),
-        ("  vs30 > 90000  ", 1),
-        ('region == "Canterbury|Auckland"', 0),
-        ('region not in ["Auckland"]', 8),
-        ('region != ["Canterbury"]', 0),
-        ('region == ["Canterbury"]', 8),
-        ("-vs30 < -300", 1),
-        ("+vs30 / 100 + 1 >= 4", 2),
-        ("(vs30 * 2 - 100) % 100 == 0", 4),
-        ("vs30 >= 300 or vs30 < 250", 3),
-        ("True", 8),
+        ('source_file.str.endswith(".pdf")', 1),
+        ('region.str.startswith("Can")', 3),
+        ("vs30.between(200, 300)", 2),
+        ("vs30_log_residual.abs() > 0.2", 1),
+        ("100 < vs30 < 300", 1),
+        ("measured_gwl_m.isna()", 3),
+        ("measured_gwl_m.notna()", 2),
+        ("casing_diameter_mm.abs() > 0", 0),
+        ("  vs30 > 250  ", 1),
+        ('region == "Canterbury|Wellington"', 0),
+        ('region not in ["Wellington"]', 4),
+        ('region != ["Canterbury"]', 2),
+        ('region == ["Canterbury"]', 3),
+        ("-vs30 < -250", 1),
+        ("+vs30 / 100 + 1 >= 4", 1),
+        ("(vs30 * 2 - 100) % 300 == 0", 1),
+        ("vs30 >= 300 or vs30 < 250", 2),
+        ("True", 5),
     ],
 )
-def test_supported_filters(reports: pd.DataFrame, expression: str, count: int):
-    assert len(filters.filter_reports(reports, expression)) == count
-    filters.filter_reports(filters.empty_query_frame(), expression)
+def test_supported_filters(map_frame: pd.DataFrame, expression: str, count: int):
+    assert len(filters.filter_tests(map_frame, expression)) == count
+    filters.filter_tests(filters.empty_query_frame(), expression)
 
 
 def _help_page_examples(client: FlaskClient) -> list[str]:
@@ -75,22 +68,27 @@ def _help_page_examples(client: FlaskClient) -> list[str]:
         except SyntaxError:
             continue  # Operators and location names, not complete filters.
         names = {node.id for node in ast.walk(body) if isinstance(node, ast.Name)}
-        if not isinstance(body, ast.Name) and names <= set(filters.QUERY_FIELDS):
+        if not isinstance(body, ast.Name) and names <= set(fields.QUERY_FIELDS):
             examples.append(expression)
     return examples
 
 
-def test_help_page_examples_match_pandas_query(
-    client: FlaskClient, reports: pd.DataFrame
-):
-    examples = _help_page_examples(client)
-    assert {'(vs30 < 100) & (region=="Canterbury")', '~(type_prefix=="BH")'} <= set(
-        examples
-    )
-    for expression in examples:
-        # Safe here: the expressions are the app's own documented examples.
-        expected = reports.query(expression, engine="python")
-        actual = filters.filter_reports(reports, expression)
+def test_filters_match_pandas_query(client: FlaskClient, map_frame: pd.DataFrame):
+    expressions = [
+        '(vs30 < 250) & (region=="Canterbury")',
+        '~(type_prefix=="BH")',
+        "max_depth_m > 10",
+        "(vs30 > 200) & (vs30 < 400)",
+        '(region=="Canterbury") | (region=="Wellington")',
+        'region in ["Canterbury", "Wellington"]',
+        "measured_gwl_m.notna()",
+        "measured_gwl_m > 2",
+    ]
+    # The examples of the help page are held to the same rule.
+    for expression in expressions + _help_page_examples(client):
+        # Safe here: the expressions are the app's own.
+        expected = map_frame.query(expression, engine="python")
+        actual = filters.filter_tests(map_frame, expression)
         assert actual.index.tolist() == expected.index.tolist(), expression
 
 
@@ -98,7 +96,7 @@ def test_help_page_examples_match_pandas_query(
     "expression",
     [
         "vs30 >",
-        'investigation_date > "2024-01-01"',
+        'record_created_on > "2024-01-01"',
         "vs30",
         'region.str.contains("x", regex=True)',
         "vs30.__class__",
@@ -136,25 +134,25 @@ def test_help_page_examples_match_pandas_query(
         "{1: vs30}",
     ],
 )
-def test_unsupported_filters(reports: pd.DataFrame, expression: str):
+def test_unsupported_filters(map_frame: pd.DataFrame, expression: str):
     with pytest.raises(filters.QueryError):
-        filters.filter_reports(reports, expression)
+        filters.filter_tests(map_frame, expression)
 
 
-def test_filter_cannot_write_files(reports: pd.DataFrame, tmp_path: Path):
+def test_filter_cannot_write_files(map_frame: pd.DataFrame, tmp_path: Path):
     target = tmp_path / "must-not-exist.csv"
     for expression in [
         f'vs30.to_csv("{target}")',
         f'@__import__("pathlib").Path("{target}").touch()',
     ]:
         with pytest.raises(filters.QueryError):
-            filters.filter_reports(reports, expression)
+            filters.filter_tests(map_frame, expression)
     assert not target.exists()
 
 
-def test_blank_filter_and_size_limit(reports: pd.DataFrame):
-    assert len(filters.filter_reports(reports, "  ")) == 8
+def test_blank_filter_and_size_limit(map_frame: pd.DataFrame):
+    assert len(filters.filter_tests(map_frame, "  ")) == 5
     with pytest.raises(filters.QueryError, match="2,000"):
-        filters.filter_reports(reports, "x" * 2001)
+        filters.filter_tests(map_frame, "x" * 2001)
     with pytest.raises(filters.QueryError, match="too complex"):
-        filters.filter_reports(reports, " or ".join(["vs30 > 0"] * 50))
+        filters.filter_tests(map_frame, " or ".join(["vs30 > 0"] * 50))

@@ -12,7 +12,7 @@ INSTALLER = Path(__file__).resolve().parents[1] / "docker/mantle/install-public.
 
 @pytest.mark.parametrize("has_stations", [True, False])
 def test_installer_checks_default_stations_in_a_request_context(
-    database_path: Path,
+    data_dir: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -24,9 +24,8 @@ def test_installer_checks_default_stations_in_a_request_context(
         {
             "TESTING": True,
             "SECRET_KEY": "deployment-test-only",
-            "DATABASE": str(database_path),
+            "DATA_DIR": str(data_dir),
             "GEONET_STATIONS_PATH": str(station_file),
-            "LAST_NZGD_RETRIEVAL_DATE": "9 July 2026",
             "SESSION_COOKIE_SECURE": True,
         },
         instance_path=str(tmp_path / "instance"),

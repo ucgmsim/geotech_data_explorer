@@ -5,21 +5,22 @@ from typing import Any
 
 from flask import Flask
 
-from . import constants
+from . import data
 
 
 def create_app(
     test_config: Mapping[str, Any] | None = None, *, instance_path: str | None = None
 ):
-    """Build a flask app for serving."""
+    """Build a flask app for serving.
+
+    Raises ``data.DataError`` if the folder ``DATA_DIR`` does not hold three
+    databases this app reads.
+    """
     app = Flask(__name__, instance_relative_config=True, instance_path=instance_path)
     app_path = Path(app.instance_path)
     app.config.from_mapping(
         SECRET_KEY=os.getenv("SECRET_KEY"),
-        DATABASE=os.getenv(
-            "NZGD_DATABASE_PATH", str(app_path / constants.database_file_name)
-        ),
-        LAST_NZGD_RETRIEVAL_DATE=os.getenv("NZGD_LAST_RETRIEVAL_DATE"),
+        DATA_DIR=os.getenv("GEOTECH_DATA_DIR", str(app_path / "data")),
         GEONET_STATIONS_PATH=os.getenv(
             "NZGD_GEONET_STATIONS_PATH", str(app_path / "geoNet_stats+2023-06-28.ll")
         ),
@@ -36,6 +37,7 @@ def create_app(
 
     if not app.config["SECRET_KEY"]:
         raise RuntimeError("Set SECRET_KEY in the environment or instance/config.py.")
+    app.config["BUILD_INFO"] = data.check_data_dir(app.config["DATA_DIR"])
 
     # import our views and register them with the app.
     from geotech_data_explorer import records, views

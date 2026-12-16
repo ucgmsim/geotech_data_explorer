@@ -1,5 +1,6 @@
-"""Map, filter help, JavaScript assets, and the optional GeoNet overlay."""
+"""Map, health check, filter help, JavaScript assets, and the GeoNet overlay."""
 
+import datetime
 import re
 import uuid
 from pathlib import Path
@@ -9,15 +10,14 @@ import flask
 import pandas as pd
 import plotly
 
-from . import constants, filters, plotting, query_sqlite_db
-from .database import open_database
+from . import constants, data, fields, filters, plotting, queries
 
 bp = flask.Blueprint("views", __name__)
 ALLOWED_EXTENSIONS = {"txt", "ll", "csv"}
 # upload_geonet stores station files only under generated names of this form.
 UPLOAD_NAME = re.compile(r"[0-9a-f]{32}\.(?:txt|ll|csv)")
 AVAILABILITY_OPTIONS = [
-    ("all", "All reports with measurements"),
+    ("all", "All tests"),
     ("available", "With a Vs30 estimate for the selected correlations"),
     ("unavailable", "Without a Vs30 estimate for the selected correlations"),
 ]
@@ -110,9 +110,15 @@ def plotly_js(version: str):
     )
 
 
+def _day(timestamp: str) -> str:
+    """Write the day of a time such as ``2026-01-02T03:04:05Z`` as 2 January 2026."""
+    day = datetime.date.fromisoformat(timestamp[:10])
+    return f"{day.day} {day:%B %Y}"
+
+
 @bp.route("/")
 def index():
-    """Show measured reports with independent correlation and availability choices."""
+    """Show the tests on a map, with correlation, availability and filter choices."""
     vs30_correlation = flask.request.args.get(
         "vs30_correlation", constants.default_vs_to_vs30_correlation
     )
@@ -131,64 +137,52 @@ def index():
         flask.abort(400, description="Unknown Vs30 availability option.")
     query = flask.request.args.get("query", "")
 
-    with open_database() as conn:
-        vs30_correlations = query_sqlite_db.lookup_values("vstovs30correlation", conn)
-        cpt_correlations = query_sqlite_db.lookup_values("cpttovscorrelation", conn)
-        spt_correlations = query_sqlite_db.lookup_values("spttovscorrelation", conn)
+    with data.open_data() as conn:
+        cpt_correlations = queries.vs30_methods(conn, "cpt to vs")
+        spt_correlations = queries.vs30_methods(conn, "spt to vs")
         try:
-            frame = query_sqlite_db.all_vs30s_given_correlations(
-                vs30_correlation,
-                cpt_vs_correlation,
-                spt_vs_correlation,
-                "Auto",
-                conn,
-                include_unestimated=True,
+            frame = queries.map_tests(
+                conn, cpt_vs_correlation, spt_vs_correlation, vs30_correlation
             )
         except ValueError as error:
             flask.abort(400, description=str(error))
     error = None
     try:
-        frame = filters.filter_reports(frame, query)
+        frame = filters.filter_tests(frame, query)
     except filters.QueryError as invalid:
         error = str(invalid)
         frame = frame.iloc[:0].copy()
-    matching_reports = len(frame)
-    available_reports = int(frame["vs30_available"].sum())
-    unavailable_reports = matching_reports - available_reports
+    matching_tests = len(frame)
+    available_tests = int(frame["vs30_available"].sum())
+    unavailable_tests = matching_tests - available_tests
     if availability == "available":
         frame = frame.loc[frame["vs30_available"]].copy()
     elif availability == "unavailable":
         frame = frame.loc[~frame["vs30_available"]].copy()
-    frame["report_url"] = [
+    frame["test_url"] = [
         flask.url_for(
-            f"records.{kind.lower()}_record",
-            record_name=name,
-            _anchor=f"{kind.lower()}-{report_id}",
+            "records.record_page", nzgd_id=int(nzgd_id), _anchor=f"{kind}-{test_id}"
         )
-        for kind, name, report_id in zip(
-            frame["report_kind"], frame["record_name"], frame["report_id"], strict=True
+        for nzgd_id, kind, test_id in zip(
+            frame["nzgd_id"], frame["test_kind"], frame["test_id"], strict=True
         )
     ]
     stations = load_geonet_stations()
     visibility = flask.session.get("show_geonet_stations", "on")
-    map_plot, mapped_reports = plotting.map_figure(
+    map_plot, mapped_tests = plotting.map_figure(
         frame, colour_by, stations if visibility == "on" else stations.iloc[:0]
     )
     histogram, histogram_missing = plotting.histogram_figure(frame, hist_by)
-    date = flask.current_app.config["LAST_NZGD_RETRIEVAL_DATE"]
-    date_path = (
-        Path(flask.current_app.instance_path) / constants.last_retrieval_date_file_name
-    )
-    if not date and date_path.is_file():
-        date = date_path.read_text().strip()
+    build = flask.current_app.config["BUILD_INFO"]
 
     return flask.render_template(
         "views/index.html",
-        date_of_last_nzgd_retrieval=date,
+        built_on=_day(build.built_at),
+        package_version=build.package_version,
         selected_vs30_correlation=vs30_correlation,
         selected_cpt_vs_correlation=cpt_vs_correlation,
         selected_spt_vs_correlation=spt_vs_correlation,
-        vs30_correlations=vs30_correlations,
+        vs30_correlations=queries.BOORE_METHODS,
         cpt_vs_correlations=cpt_correlations,
         spt_vs_correlations=spt_correlations,
         availability_options=AVAILABILITY_OPTIONS,
@@ -199,19 +193,22 @@ def index():
         query=query,
         error=error,
         num_records=frame["nzgd_id"].nunique(),
-        num_reports=len(frame),
-        matching_reports=matching_reports,
-        available_reports=available_reports,
-        unavailable_reports=unavailable_reports,
-        unmapped_reports=len(frame) - mapped_reports,
+        num_tests=len(frame),
+        matching_tests=matching_tests,
+        available_tests=available_tests,
+        unavailable_tests=unavailable_tests,
+        unmapped_tests=len(frame) - mapped_tests,
         histogram_missing=histogram_missing,
         histogram_count=len(frame) - histogram_missing,
+        # Plotly writes "/" as "\u002f" in the figure's data. It keeps "<" and
+        # ">" escaped, so a plain "/" cannot end the script early, and the
+        # page then holds each marker's link as written.
         map=map_plot.to_html(
             full_html=False,
             include_plotlyjs=False,
             default_height="75vh",
             config={"responsive": True},
-        ),
+        ).replace("\\u002f", "/"),
         hist_plot=histogram.to_html(
             full_html=False,
             include_plotlyjs=False,
@@ -223,20 +220,27 @@ def index():
     ), 400 if error else 200
 
 
+@bp.route("/health")
+def health() -> dict:
+    """Say that the app is up, and which build of the databases it reads."""
+    build = flask.current_app.config["BUILD_INFO"]
+    return {
+        "status": "ok",
+        "build_id": build.build_id,
+        "built_at": build.built_at,
+        "package_version": build.package_version,
+    }
+
+
 @bp.route("/query_help")
 def query_help():
-    """List the supported filter fields, syntax and location names."""
-    with open_database() as conn:
-        locations = {
-            "region_names": query_sqlite_db.get_region_names(conn),
-            "district_names": query_sqlite_db.get_district_names(conn),
-            "city_names": query_sqlite_db.get_city_names(conn),
-            "suburb_names": query_sqlite_db.get_suburb_names(conn),
-        }
+    """List the fields a filter can use and the place names."""
+    with data.open_data() as conn:
+        place_names = queries.place_names(conn)
     return flask.render_template(
         "views/query_help.html",
-        col_names_to_display=", ".join(filters.QUERY_FIELDS),
-        **locations,
+        field_names=fields.QUERY_FIELDS,
+        place_names=place_names,
     )
 
 
@@ -244,7 +248,7 @@ def query_help():
 def validate():
     """Validate exactly the filter syntax used for the map."""
     try:
-        filters.filter_reports(
+        filters.filter_tests(
             filters.empty_query_frame(), flask.request.args.get("query", "")
         )
     except filters.QueryError as error:

@@ -9,16 +9,17 @@ import plotly.graph_objects as go
 
 COLOUR_VARIABLES = [
     ("vs30", "Estimated Vs30 (m/s)"),
-    ("type_number_code", "Investigation type"),
+    ("type_prefix", "Investigation type"),
     ("vs30_log_residual", "Vs30 log residual with Foster (2019)"),
-    ("deepest_depth", "Maximum measurement depth (m)"),
-    ("vs30_stddev", "Vs30 uncertainty"),
-    ("model_vs30_foster_2019", "Foster (2019) Vs30 (m/s)"),
-    ("model_vs30_stddev_foster_2019", "Foster (2019) standard deviation (ln units)"),
-    ("shallowest_depth", "Minimum measurement depth (m)"),
-    ("extracted_gwl", "Extracted groundwater level (m)"),
-    ("model_gwl_westerhoff_2018", "Westerhoff (2018) groundwater level (m)"),
-    ("gwl_residual", "Groundwater residual with Westerhoff (2018) (m)"),
+    ("max_depth_m", "Maximum depth (m)"),
+    ("vs30_ln_stddev", "Vs30 standard deviation (ln units)"),
+    ("foster_2019_vs30", "Foster (2019) Vs30 (m/s)"),
+    ("foster_2019_vs30_stddev", "Foster (2019) standard deviation (ln units)"),
+    ("min_depth_m", "Minimum depth (m)"),
+    ("measured_gwl_m", "Measured groundwater depth (m)"),
+    ("westerhoff_2018_gwl", "Westerhoff (2018) groundwater depth (m)"),
+    ("nlm_2025_gwl", "NLM (2025) groundwater depth (m)"),
+    ("gwl_residual", "Measured groundwater depth minus Westerhoff (2018) (m)"),
 ]
 LABELS = dict(COLOUR_VARIABLES)
 
@@ -38,12 +39,16 @@ def _formatted(series: pd.Series, missing: str = "Unavailable") -> pd.Series:
 
 
 def map_figure(
-    reports: pd.DataFrame, colour_by: str, stations: pd.DataFrame
+    tests: pd.DataFrame, colour_by: str, stations: pd.DataFrame
 ) -> tuple[go.Figure, int]:
-    """Plot all reports with coordinates, giving missing colours a neutral trace."""
-    frame = reports.loc[
-        _numeric(reports["latitude"]).between(-90, 90)
-        & _numeric(reports["longitude"]).between(-180, 180)
+    """Plot all tests with coordinates, giving missing colours a neutral trace.
+
+    ``tests`` is a frame of ``queries.map_tests`` with a column ``test_url``,
+    the link that a click on the test's marker opens.
+    """
+    frame = tests.loc[
+        _numeric(tests["latitude"]).between(-90, 90)
+        & _numeric(tests["longitude"]).between(-180, 180)
     ].copy()
     frame["_marker_size"] = _numeric(frame["vs30_log_residual"]).abs().fillna(0)
     # Share the scale across colour traces. In particular, the unavailable
@@ -54,25 +59,30 @@ def map_figure(
     # Plotly suppresses zero-sized points even when sizemin is set. Give zero
     # and unavailable residuals a positive size below the visible minimum.
     frame["_marker_size"] = frame["_marker_size"].clip(lower=size_reference)
-    frame["_report_label"] = (
-        frame["report_kind"] + " report " + frame["report_id"].astype(str)
-    )
+    frame["_test_label"] = [
+        f"{'Sounding' if kind == 'cpt' else 'Borehole'} {test_id}"
+        for kind, test_id in zip(frame["test_kind"], frame["test_id"], strict=True)
+    ]
     frame["_source"] = frame["source_file"].fillna("").map(escape)
-    frame["_depth"] = _formatted(frame["deepest_depth"])
-    frame["_vs30"] = _formatted(
-        frame["vs30"].where(frame["vs30_available"]),
-        "Unavailable for selected correlations",
-    )
+    frame["_depth"] = _formatted(frame["max_depth_m"])
+    frame["_vs30"] = [
+        f"{vs30:.2f} m/s ({escape(method)})"
+        if available
+        else "Unavailable for selected correlations"
+        for vs30, method, available in zip(
+            frame["vs30"], frame["vs30_method"], frame["vs30_available"], strict=True
+        )
+    ]
     frame["_residual"] = _formatted(frame["vs30_log_residual"])
     frame["_colour_value"] = (
         frame["type_prefix"]
-        if colour_by == "type_number_code"
+        if colour_by == "type_prefix"
         else _formatted(frame[colour_by])
     )
     figure = go.Figure()
     custom_data = [
-        "report_url",
-        "_report_label",
+        "test_url",
+        "_test_label",
         "_source",
         "_depth",
         "_vs30",
@@ -92,7 +102,7 @@ def map_figure(
             **kwargs,
         )
 
-    if colour_by == "type_number_code":
+    if colour_by == "type_prefix":
         if not frame.empty:
             figure = points(
                 frame, color="type_prefix", labels={"type_prefix": "Investigation type"}
@@ -104,7 +114,7 @@ def map_figure(
         missing = frame.loc[values.isna()]
         if not missing.empty:
             for trace in points(missing, color_discrete_sequence=["#888888"]).data:
-                trace.name = "Reports with no value"
+                trace.name = "Tests with no value"
                 trace.showlegend = True
                 figure.add_trace(trace)
         available = frame.loc[values.notna()]
@@ -168,7 +178,7 @@ def map_figure(
     )
     if frame.empty:
         figure.add_annotation(
-            text="No reports match this selection with available coordinates.",
+            text="No tests match this selection with available coordinates.",
             x=0.5,
             y=0.95,
             xref="paper",
@@ -179,23 +189,19 @@ def map_figure(
     return figure, len(frame)
 
 
-def histogram_figure(reports: pd.DataFrame, field: str) -> tuple[go.Figure, int]:
-    """Use original values and count the reports excluded for missing values."""
-    values = (
-        reports["type_prefix"]
-        if field == "type_number_code"
-        else _numeric(reports[field])
-    )
+def histogram_figure(tests: pd.DataFrame, field: str) -> tuple[go.Figure, int]:
+    """Use original values and count the tests excluded for missing values."""
+    values = tests["type_prefix"] if field == "type_prefix" else _numeric(tests[field])
     available = values.dropna()
     if field == "vs30":
-        available = values.where(reports["vs30_available"]).dropna()
+        available = values.where(tests["vs30_available"]).dropna()
     if available.empty:
         figure = go.Figure()
         figure.add_annotation(
             text="No values available for this histogram.", showarrow=False
         )
-        figure.update_layout(xaxis_title=LABELS[field], yaxis_title="Reports")
+        figure.update_layout(xaxis_title=LABELS[field], yaxis_title="Tests")
     else:
-        figure = px.histogram(x=available, labels={"x": LABELS[field], "y": "Reports"})
-        figure.update_layout(yaxis_title="Reports")
-    return figure, len(reports) - len(available)
+        figure = px.histogram(x=available, labels={"x": LABELS[field], "y": "Tests"})
+        figure.update_layout(yaxis_title="Tests")
+    return figure, len(tests) - len(available)

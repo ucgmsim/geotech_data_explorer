@@ -1,0 +1,76 @@
+import pandas as pd
+import pytest
+from flask.testing import FlaskClient
+
+from geotech_data_explorer import records
+
+
+def test_a_record_page_shows_the_record(client: FlaskClient):
+    text = client.get("/record/1001").get_data(as_text=True)
+    for shown in (
+        "CPT_1001",
+        "Investigation 1001",
+        "2020-03-04",
+        "Christchurch City",
+        "Central City",
+        "250.00",
+        "listed",
+    ):
+        assert shown in text, shown
+
+
+def test_a_record_without_some_values_says_so(client: FlaskClient):
+    text = client.get("/record/1003").get_data(as_text=True)
+    assert "CPT_1003" in text and "Not available" in text
+
+
+def test_a_merged_record_leads_to_the_record_that_holds_its_tests(client: FlaskClient):
+    response = client.get("/record/1005")
+    assert response.status_code == 301 and response.headers["Location"].endswith(
+        "/record/1001"
+    )
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/record/9999",
+        "/record/0",
+        "/record/abc",
+        "/cpt/CPT_1001",
+        "/spt/BH_1002",
+        "/download_cpt_data/CPT_1001_data.csv",
+    ],
+)
+def test_what_is_not_there_is_not_found(client: FlaskClient, path: str):
+    assert client.get(path).status_code == 404
+
+
+def test_a_number_too_large_for_sqlite_is_not_found(client: FlaskClient):
+    assert client.get("/record/99999999999999999999999").status_code == 404
+
+
+def test_a_record_of_another_kind_has_a_page(client: FlaskClient):
+    response = client.get("/record/1007")
+    assert response.status_code == 200
+    assert "No soundings or boreholes are stored for this record." in response.get_data(
+        as_text=True
+    )
+
+
+# Carried over from the tests of the old app, which checked the filter through its pages.
+@pytest.mark.parametrize(
+    ("value", "precision", "shown"),
+    [
+        (250.0, 2, "250.00"),
+        (-43.5, 6, "-43.500000"),
+        (7, 0, "7"),
+        (None, 2, "Not available"),
+        (float("nan"), 2, "Not available"),
+        (float("inf"), 2, "Not available"),
+        (pd.NA, 2, "Not available"),
+        ("not a number", 2, "Not available"),
+    ],
+)
+def test_the_number_filter(value: object, precision: int, shown: str):
+    assert records.format_number(value, precision) == shown

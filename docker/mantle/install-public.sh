@@ -166,7 +166,6 @@ from geotech_data_explorer import create_app
 from geotech_data_explorer.views import load_geonet_stations
 app = create_app()
 assert app.config["SESSION_COOKIE_SECURE"] is True
-assert app.config["LAST_NZGD_RETRIEVAL_DATE"] == "9 July 2026"
 assert app.test_client().get("/query_help").status_code == 200
 # The station loader checks the session before falling back to the default file.
 with app.test_request_context():

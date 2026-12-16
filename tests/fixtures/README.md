@@ -29,6 +29,3 @@ for name, (statements, version) in made.items():
     (out / f"{name}.sql").write_text(head.format(name=name + ".db", v=version) + "\n\n".join(statements) + "\n")
 PY
 ```
-
-`current_schema.sql` is the schema of the old single-file database; it goes
-when the old tests do.
