@@ -1,0 +1,137 @@
+"""Check the three databases made by geotech_extract, and open them for reading."""
+
+import contextlib
+import sqlite3
+from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
+
+import flask
+
+# For each file: the role it must declare and the schema version this app reads.
+EXPECTED: dict[str, tuple[str, int]] = {
+    "curated.db": ("curated", 3),
+    "site_context.db": ("site context", 3),
+    "vs30_estimates.db": ("vs30 estimates", 2),
+}
+
+
+class DataError(RuntimeError):
+    """The folder of databases cannot be read by this app."""
+
+
+@dataclass(frozen=True)
+class BuildInfo:
+    """The stamp of the build that made the databases."""
+
+    build_id: str
+    built_at: str
+    package_version: str
+    git_commit: str
+
+
+def _read_only_uri(path: Path) -> str:
+    """Return the SQLite URI that opens ``path`` without permission to write."""
+    return f"{path.resolve().as_uri()}?mode=ro"
+
+
+def _read_build_info(path: Path) -> tuple[str, str, int, str, str, str]:
+    """Read the one row of ``build_info`` of the database at ``path``."""
+    not_a_database = DataError(f"{path} is not a database made by geotech_extract")
+    try:
+        conn = sqlite3.connect(_read_only_uri(path), uri=True)
+        try:
+            rows = conn.execute(
+                "SELECT build_id, role, schema_version, package_version, "
+                "git_commit, built_at FROM build_info"
+            ).fetchall()
+        finally:
+            conn.close()
+    except (sqlite3.DatabaseError, OSError) as error:
+        raise not_a_database from error
+    if len(rows) != 1:
+        raise not_a_database
+    return rows[0]
+
+
+def _scalar(path: Path, sql: str) -> object:
+    """Return the first value of the first row of ``sql`` run on ``path``."""
+    conn = sqlite3.connect(_read_only_uri(path), uri=True)
+    try:
+        row = conn.execute(sql).fetchone()
+    finally:
+        conn.close()
+    return None if row is None else row[0]
+
+
+def check_data_dir(folder: str | Path) -> BuildInfo:
+    """Raise ``DataError`` unless ``folder`` holds three databases this app reads.
+
+    Returns the build stamp of ``curated.db``.
+    """
+    folder = Path(folder)
+    stamps = {}
+    for name, (role, version) in EXPECTED.items():
+        path = folder / name
+        if not path.exists():
+            raise DataError(f"{path} is missing")
+        build_id, found_role, found_version, package_version, git_commit, built_at = (
+            _read_build_info(path)
+        )
+        if found_role != role:
+            raise DataError(f"{path} is the '{found_role}' database; expected '{role}'")
+        if found_version != version:
+            raise DataError(
+                f"{path} has schema version {found_version}; "
+                f"this app reads version {version}"
+            )
+        stamps[name] = BuildInfo(build_id, built_at, package_version, git_commit)
+
+    curated = folder / "curated.db"
+    vs30 = folder / "vs30_estimates.db"
+    try:
+        vs30_curated_build_id = _scalar(vs30, "SELECT curated_build_id FROM vs30_run")
+        vs30_curation_started_at = _scalar(
+            vs30, "SELECT curation_started_at FROM vs30_run"
+        )
+        latest_started_at = _scalar(
+            curated,
+            "SELECT started_at FROM curation_run ORDER BY run_id DESC LIMIT 1",
+        )
+    except sqlite3.DatabaseError as error:
+        raise DataError(f"{vs30} is not a database made by geotech_extract") from error
+
+    build_ids = {stamp.build_id for stamp in stamps.values()}
+    if len(build_ids) != 1 or vs30_curated_build_id not in build_ids:
+        raise DataError(f"the three databases in {folder} are not of one build")
+    if vs30_curation_started_at != latest_started_at:
+        raise DataError(
+            f"vs30_estimates.db in {folder} was made from an earlier curation "
+            "of curated.db"
+        )
+    return stamps["curated.db"]
+
+
+@contextlib.contextmanager
+def open_data(folder: str | Path | None = None) -> Iterator[sqlite3.Connection]:
+    """Open the three databases read-only on one connection, closed on leaving.
+
+    ``curated.db`` is the main database; the others are attached as ``context``
+    and ``vs30``. ``folder`` defaults to the app's configured ``DATA_DIR``.
+    """
+    if folder is None:
+        folder = flask.current_app.config["DATA_DIR"]
+    folder = Path(folder)
+    conn = sqlite3.connect(_read_only_uri(folder / "curated.db"), uri=True)
+    try:
+        conn.execute(
+            "ATTACH DATABASE ? AS context",
+            (_read_only_uri(folder / "site_context.db"),),
+        )
+        conn.execute(
+            "ATTACH DATABASE ? AS vs30",
+            (_read_only_uri(folder / "vs30_estimates.db"),),
+        )
+        yield conn
+    finally:
+        conn.close()
