@@ -45,8 +45,9 @@ test, taken from records of NZGD.
 
 The map also shows each velocity profile and each dilatometer test of a record
 of NZGD, in two layers of their own: velocity profiles in green, dilatometer
-tests in dark blue, each marker in a white ring that sets it apart from the
-soundings and boreholes. They have no Vs30 estimate. The page counts them on a line
+tests in dark blue, in white rings that set them apart from the soundings and
+boreholes. Where a record holds both kinds, a green dot lies in a blue ring in a
+white ring. They have no Vs30 estimate. The page counts them on a line
 of their own, and the histogram leaves them out. Filters apply to them too: for
 example, `type_prefix == "DMT"` shows the dilatometer tests alone. Under "Tests
 to include", the choice "With a Vs30 estimate for the selected correlations"
@@ -86,9 +87,9 @@ its record:
 
 The page shows these in words, under "Matched to this record". Above the table
 of an `unmatched` test it shows a caution: the test may belong to another
-investigation. Use such a test with care. The download has the columns
-`sounding_match` and `caution` (see below), so the caution goes with the
-numbers.
+investigation. Use such a test with care. The hover text of its marker on the
+map and the column `caution` of its download say it too; the download also has
+the column `sounding_match` (see below), so the caution goes with the numbers.
 
 ### Improved ground
 

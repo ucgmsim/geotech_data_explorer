@@ -114,6 +114,9 @@ class Expected:
     # The first test that may belong to another investigation, on a record that
     # is not merged: its kind, nzgd_id and id; None where there is none.
     unmatched: tuple[str, int, int] | None
+    # By kind, the velocity profiles and dilatometer tests that the map can
+    # place, with or without readings: those with coordinates.
+    on_map: dict[str, int]
 
 
 # The soundings and boreholes of the map: every sounding, and every borehole
@@ -174,6 +177,16 @@ def _count_of_nzgd(conn: sqlite3.Connection, table: str) -> int:
     sql = f"""
         SELECT count(*) FROM {table} t JOIN record r ON r.record_id = t.record_id
         WHERE r.source = 'nzgd'
+    """
+    return conn.execute(sql).fetchone()[0]
+
+
+def _count_on_map(conn: sqlite3.Connection, table: str) -> int:
+    """Count the tests of ``table`` on a record of NZGD that the map can place."""
+    sql = f"""
+        SELECT count(*) FROM {table} t JOIN record r ON r.record_id = t.record_id
+        WHERE r.source = 'nzgd'
+          AND r.latitude BETWEEN -90 AND 90 AND r.longitude BETWEEN -180 AND 180
     """
     return conn.execute(sql).fetchone()[0]
 
@@ -264,6 +277,10 @@ def expected(folder: Path) -> Expected:
                 "dilatometer_reading", "dilatometer_id", dilatometer
             ),
             unmatched=conn.execute(_UNMATCHED_SQL).fetchone(),
+            on_map={
+                table: _count_on_map(conn, table)
+                for table in ("velocity_profile", "dilatometer")
+            },
         )
     finally:
         conn.close()
@@ -447,13 +464,16 @@ def check_map_counts(preview: Preview, want: Expected) -> None:
 def check_map_layers(preview: Preview, want: Expected) -> None:
     """The map has a layer of each kind of the other tests, with a link to the first of each."""
     text = _figure_text(preview.text("/nzgd/"))
-    for kind, count, test in (
-        ("velocity_profile", want.velocity_profiles, want.velocity_profile),
-        ("dilatometer", want.dilatometers, want.dilatometer),
+    for kind, test in (
+        ("velocity_profile", want.velocity_profile),
+        ("dilatometer", want.dilatometer),
     ):
+        # A layer is drawn where the map can place a test of the kind, with
+        # or without readings.
         name = LAYER_NAMES[kind]
         _require(
-            count == 0 or f'"name":"{name}"' in text, f"the map has no layer {name}"
+            want.on_map[kind] == 0 or f'"name":"{name}"' in text,
+            f"the map has no layer {name}",
         )
         if test is not None:
             nzgd_id, test_id = test

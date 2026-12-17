@@ -83,6 +83,7 @@ def test_what_to_expect_of_the_made_up_data(data_dir: Path):
     assert found.velocity_readings == 3
     assert found.dilatometer_readings == 2
     assert found.unmatched == ("velocity_profile", 1007, 40000003)
+    assert found.on_map == {"velocity_profile": 3, "dilatometer": 2}
 
 
 def test_the_first_unmatched_test_is_on_a_record_that_is_not_merged(data_dir: Path):
@@ -117,6 +118,7 @@ def test_what_to_expect_of_data_without_velocity_profiles_or_dilatometer_tests(
     assert (found.velocity_profile, found.dilatometer) == (None, None)
     assert (found.velocity_readings, found.dilatometer_readings) == (0, 0)
     assert found.unmatched is None
+    assert found.on_map == {"velocity_profile": 0, "dilatometer": 0}
     assert found.tests == 5 and found.sounding == (1001, 20000001)
 
 
@@ -282,6 +284,46 @@ def test_a_map_without_a_layer_fails_with_a_sentence(
     name = {"velocity_profile": "Velocity profiles", "dilatometer": "Dilatometer tests"}
     assert _failure(served_origin, data_dir, capsys) == (
         f"FAIL the map has no layer {name[kind]}"
+    )
+
+
+def test_the_checks_pass_where_no_dilatometer_test_can_be_placed_on_the_map(
+    served_origin: str, data_dir: Path, capsys: pytest.CaptureFixture
+):
+    # Record 1007 holds every dilatometer test; without coordinates the map
+    # draws no layer of them, though it counts them.
+    with sqlite3.connect(data_dir / "curated.db") as conn:
+        conn.execute(
+            "UPDATE record SET latitude = NULL, longitude = NULL "
+            "WHERE record_id = 10000007"
+        )
+    conn.close()
+    found = check_preview.expected(data_dir)
+    assert found.dilatometers == 2 and found.on_map["dilatometer"] == 0
+    status = check_preview.main([served_origin, "--data", str(data_dir), "--app-only"])
+    output = capsys.readouterr()
+    assert status == 0, output.err
+
+
+def test_a_layer_of_tests_without_readings_is_still_asked_for(
+    served_origin: str,
+    data_dir: Path,
+    capsys: pytest.CaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # No dilatometer test has a reading, so none is opened; the map still
+    # draws them, and the app here names their layer otherwise.
+    with sqlite3.connect(data_dir / "curated.db") as conn:
+        conn.execute("DELETE FROM dilatometer_reading")
+    conn.close()
+    assert check_preview.expected(data_dir).dilatometer is None
+    layers = [
+        (kind, "Another layer" if kind == "dilatometer" else name, colour, size)
+        for kind, name, colour, size in plotting.OTHER_LAYERS
+    ]
+    monkeypatch.setattr(plotting, "OTHER_LAYERS", layers)
+    assert _failure(served_origin, data_dir, capsys) == (
+        "FAIL the map has no layer Dilatometer tests"
     )
 
 

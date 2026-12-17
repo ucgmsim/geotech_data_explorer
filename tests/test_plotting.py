@@ -191,18 +191,18 @@ def test_the_other_tests_are_two_layers_of_their_own(
     )
     *before, stations = [trace.name for trace in alone.data]
     assert stations == "GeoNet stations"
-    # After the soundings and boreholes, before the stations, and the smaller
-    # markers of the profiles on the larger ones of the dilatometer tests;
-    # beneath each layer, its white markers, which have no name.
+    # After the soundings and boreholes, before the stations: first the white
+    # markers of both layers, which have no name, then the larger markers of
+    # the dilatometer tests and the smaller ones of the profiles on them.
     assert [trace.name for trace in figure.data] == before + [
         None,
-        "Dilatometer tests",
         None,
+        "Dilatometer tests",
         "Velocity profiles",
         "GeoNet stations",
     ]
     assert mapped == 10
-    white_dilatometers, dilatometers, white_profiles, profiles = figure.data[-5:-1]
+    white_dilatometers, white_profiles, dilatometers, profiles = figure.data[-5:-1]
     assert len(dilatometers.lat) == 2 and len(profiles.lat) == 3
     assert (dilatometers.marker.color, dilatometers.marker.size) == ("#0b4f9e", 13)
     assert (profiles.marker.color, profiles.marker.size) == ("#008f6b", 8)
@@ -221,6 +221,28 @@ def test_the_other_tests_are_two_layers_of_their_own(
         assert white.showlegend is False and white.hoverinfo == "skip"
         assert white.legendgroup == layer.legendgroup
     assert dilatometers.legendgroup != profiles.legendgroup
+
+
+def test_at_a_place_of_both_kinds_the_dilatometer_test_stays_in_sight(
+    map_frame: pd.DataFrame, other_frame: pd.DataFrame
+):
+    figure, _ = plotting.map_figure(
+        map_frame, "vs30", STATIONS, CORRELATIONS, other_frame
+    )
+    # Record 1007 holds velocity profiles and dilatometer tests at one place.
+    place = (-41.30, 174.79)
+    drawn = [
+        trace
+        for trace in figure.data
+        if place in zip(trace.lat, trace.lon, strict=True)
+    ]
+    *beneath, blue, green = drawn
+    assert (blue.name, green.name) == ("Dilatometer tests", "Velocity profiles")
+    # Nothing drawn after the blue marker is as large: a green dot in a blue
+    # ring in a white ring.
+    assert green.marker.size < blue.marker.size
+    assert [trace.marker.color for trace in beneath] == ["#ffffff", "#ffffff"]
+    assert max(trace.marker.size for trace in beneath) > blue.marker.size
 
 
 def test_the_hover_text_of_a_velocity_profile_and_a_dilatometer_test(
