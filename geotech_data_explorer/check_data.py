@@ -27,14 +27,13 @@ from geotech_data_explorer import constants, create_app, data, queries
 
 
 @contextlib.contextmanager
-def _quiet_app_logger() -> Iterator[None]:
+def _quiet(logger: logging.Logger) -> Iterator[None]:
     """Keep the app's logger from printing, and put it back as it was on leaving.
 
     Flask logs a traceback when a page fails. The command reports that in one
     line instead. The logger is shared by every app of the process, so its
     state is restored whatever happens.
     """
-    logger = logging.getLogger(__name__.partition(".")[0])
     disabled, propagate, handlers = (
         logger.disabled,
         logger.propagate,
@@ -89,10 +88,11 @@ def _render(folder: Path, build: data.BuildInfo) -> str:
             if nzgd_id is not None:
                 paths.append(f"/record/{nzgd_id}")
         client = app.test_client()
-        for path in paths:
-            status = client.get(path).status_code
-            if status != 200:
-                raise data.DataError(f"the page {path} answered {status}")
+        with _quiet(app.logger):
+            for path in paths:
+                status = client.get(path).status_code
+                if status != 200:
+                    raise data.DataError(f"the page {path} answered {status}")
     shown = ["/"] + paths[2:]
     return (
         f"ok: build {build.build_id}, {len(tests)} tests on the map, "
@@ -113,8 +113,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         build = data.check_data_dir(arguments.folder)
         if arguments.render:
-            with _quiet_app_logger():
-                line = _render(arguments.folder, build)
+            line = _render(arguments.folder, build)
         else:
             line = f"ok: build {build.build_id}"
     except data.DataError as refusal:

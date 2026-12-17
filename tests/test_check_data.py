@@ -110,38 +110,77 @@ def test_no_instance_folder_is_left_behind(
     assert os.listdir(temporary) == []
 
 
-def _logger_state() -> tuple[bool, bool, list[logging.Handler]]:
+@pytest.fixture
+def known_logger(monkeypatch: pytest.MonkeyPatch) -> logging.Logger:
+    """The app's logger, enabled, with one handler that writes to standard error."""
     logger = logging.getLogger("geotech_data_explorer")
+    monkeypatch.setattr(logger, "disabled", False)
+    monkeypatch.setattr(logger, "propagate", False)
+    monkeypatch.setattr(logger, "handlers", [logging.StreamHandler()])
+    return logger
+
+
+def _logger_state(logger: logging.Logger) -> tuple[bool, bool, list[logging.Handler]]:
     return logger.disabled, logger.propagate, logger.handlers[:]
 
 
-def test_the_logger_is_as_it_was_after_a_success(data_dir: Path) -> None:
-    before = _logger_state()
+def test_the_logger_is_as_it_was_after_a_success(
+    data_dir: Path, known_logger: logging.Logger
+) -> None:
+    before = _logger_state(known_logger)
     assert check_data.main([str(data_dir), "--render"]) == 0
-    assert _logger_state() == before
+    assert _logger_state(known_logger) == before
 
 
-def test_the_logger_is_as_it_was_after_a_refused_page(
-    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+def test_the_logger_is_quiet_and_as_it_was_after_a_refused_page(
+    data_dir: Path,
+    known_logger: logging.Logger,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from geotech_data_explorer import queries
 
     monkeypatch.setattr(queries, "soundings", lambda *arguments: 1 / 0)
-    before = _logger_state()
+    before = _logger_state(known_logger)
     assert check_data.main([str(data_dir), "--render"]) == 1
-    assert _logger_state() == before
+    assert _logger_state(known_logger) == before
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1 and "Traceback" not in err
 
 
 def test_the_logger_is_as_it_was_after_another_exception(
-    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+    data_dir: Path, known_logger: logging.Logger, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from geotech_data_explorer import queries
 
     monkeypatch.setattr(queries, "map_tests", lambda *arguments: 1 / 0)
-    before = _logger_state()
+    before = _logger_state(known_logger)
     with pytest.raises(ZeroDivisionError):
         check_data.main([str(data_dir), "--render"])
-    assert _logger_state() == before
+    assert _logger_state(known_logger) == before
+
+
+def test_a_failing_page_is_one_line_when_run_as_a_module_in_a_child_process(
+    data_dir: Path,
+) -> None:
+    with sqlite3.connect(data_dir / "curated.db") as conn:
+        conn.execute("DROP TABLE cpt_reading")
+    conn.close()
+    done = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "geotech_data_explorer.check_data",
+            str(data_dir),
+            "--render",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 1 and done.stdout == ""
+    assert done.stderr.count("\n") == 1
+    assert done.stderr.startswith("refused: the page /record/1001 answered 500")
 
 
 def test_databases_that_cannot_be_read_are_refused_in_one_line(
