@@ -35,6 +35,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from collections.abc import Callable
 from dataclasses import dataclass
 from http.cookiejar import CookieJar
@@ -120,20 +121,23 @@ def _open(folder: Path) -> sqlite3.Connection:
     return conn
 
 
-def _first_test(conn: sqlite3.Connection, table: str, column: str) -> tuple[int, int]:
-    """Give (nzgd_id, id) of the test of ``table`` with the smallest id that is
-    on a record that is not merged into another (a merged record's page
-    redirects)."""
+def _first_test(
+    conn: sqlite3.Connection, table: str, column: str, rows_table: str
+) -> tuple[int, int]:
+    """Give (nzgd_id, id) of the test of ``table`` with the smallest id that
+    has rows in ``rows_table`` (a download has something to count) and is on a
+    record that is not merged into another (a merged record's page redirects).
+    """
     sql = f"""
         SELECT CAST(r.source_record_id AS INTEGER), t.{column}
         FROM {table} t JOIN record r ON r.record_id = t.record_id
         WHERE r.source = 'nzgd' AND r.merged_into_record_id IS NULL
-        {"AND EXISTS (SELECT 1 FROM spt_test s WHERE s.borehole_id = t.borehole_id)" if table == "borehole" else ""}
+          AND EXISTS (SELECT 1 FROM {rows_table} x WHERE x.{column} = t.{column})
         ORDER BY t.{column} LIMIT 1
     """
     row = conn.execute(sql).fetchone()
     if row is None:
-        raise FolderError(f"The data folder has no {table} to open a page of.")
+        raise FolderError(f"The data folder has no {table} with rows to download.")
     return row[0], row[1]
 
 
@@ -141,7 +145,10 @@ def expected(folder: Path) -> Expected:
     """Work out from the databases in ``folder`` what the pages must say."""
     conn = _open(folder)
     try:
-        (build_id,) = conn.execute("SELECT build_id FROM build_info").fetchone()
+        row = conn.execute("SELECT build_id FROM build_info").fetchone()
+        if row is None:
+            raise FolderError("The data folder has no row in build_info.")
+        build_id = row[0]
         (tests,) = conn.execute(f"SELECT count(*) FROM ({_TESTS_SQL})").fetchone()
         (records,) = conn.execute(
             f"SELECT count(DISTINCT record_id) FROM ({_TESTS_SQL})"
@@ -153,8 +160,8 @@ def expected(folder: Path) -> Expected:
             ).fetchone()[0]
             for method in BOORE_METHODS
         }
-        sounding = _first_test(conn, "cpt", "cpt_id")
-        borehole = _first_test(conn, "borehole", "borehole_id")
+        sounding = _first_test(conn, "cpt", "cpt_id", "cpt_reading")
+        borehole = _first_test(conn, "borehole", "borehole_id", "spt_test")
 
         def count(table: str, column: str, test_id: int) -> int:
             sql = f"SELECT count(*) FROM {table} WHERE {column} = ?"
@@ -262,7 +269,9 @@ def _with_estimate_shown(text: str) -> int | None:
 
 def check_health(preview: Preview, want: Expected) -> None:
     """/nzgd/health answers the build id of the data."""
-    build_id = json.loads(preview.text("/nzgd/health")).get("build_id")
+    answer = json.loads(preview.text("/nzgd/health"))
+    _require(isinstance(answer, dict), "/nzgd/health answers something but an object")
+    build_id = answer.get("build_id")
     _require(
         build_id == want.build_id,
         f"the preview reads build {build_id}, the data folder is build {want.build_id}",
@@ -520,7 +529,16 @@ def main(argv: list[str] | None = None) -> int:
         for check, needs_proxy in CHECKS:
             if needs_proxy and args.app_only:
                 continue
-            check(preview, want)
+            try:
+                check(preview, want)
+            except (ValueError, EOFError, zlib.error) as error:
+                # An answer that is not JSON, not UTF-8 or a cut-off gzip.
+                print(
+                    f"FAIL the preview's answer could not be read in the check "
+                    f"'{check.__doc__}': {error}",
+                    file=sys.stderr,
+                )
+                return 1
             print(f"PASS {check.__doc__}")
     except (OSError, http.client.HTTPException) as error:
         words = error.reason if isinstance(error, urllib.error.URLError) else error

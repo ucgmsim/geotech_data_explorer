@@ -6,6 +6,7 @@ import sqlite3
 import sys
 import threading
 from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
@@ -182,3 +183,53 @@ def test_a_folder_whose_databases_cannot_be_read_ends_in_one_sentence(
     assert status == 1
     assert error.count("\n") == 1 and "Traceback" not in error
     assert "data folder" in error
+
+
+def test_an_answer_that_is_not_json_ends_in_one_sentence(
+    data_dir: Path, capsys: pytest.CaptureFixture
+):
+    class NotJson(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            body = b"<html>not json</html>"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), NotJson)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        origin = f"http://127.0.0.1:{server.server_port}"
+        status = check_preview.main([origin, "--data", str(data_dir), "--app-only"])
+    finally:
+        server.shutdown()
+        thread.join(timeout=10)
+        server.server_close()
+    error = capsys.readouterr().err
+    assert status == 1
+    assert error.startswith("FAIL the preview's answer could not be read")
+    assert "/nzgd/health answers the build id" in error
+    assert error.count("\n") == 1 and "Traceback" not in error
+
+
+def test_a_folder_without_a_build_row_ends_in_one_sentence(
+    data_dir: Path, capsys: pytest.CaptureFixture
+):
+    with sqlite3.connect(data_dir / "curated.db") as conn:
+        conn.execute("DELETE FROM build_info")
+    status = check_preview.main(["http://127.0.0.1:1", "--data", str(data_dir)])
+    error = capsys.readouterr().err
+    assert status == 1
+    assert "build_info" in error
+    assert error.count("\n") == 1 and "Traceback" not in error
+
+
+def test_the_sounding_to_open_is_the_first_with_readings(data_dir: Path):
+    with sqlite3.connect(data_dir / "curated.db") as conn:
+        conn.execute("DELETE FROM cpt_reading WHERE cpt_id = 20000001")
+    found = check_preview.expected(data_dir)
+    assert found.sounding[1] != 20000001 and found.readings > 0
