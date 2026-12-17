@@ -85,7 +85,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 # Scope cookies to this application; plain HTTP is used only for this private
-# local rehearsal. Production uses docker/config.py.example with secure cookies.
+# local rehearsal. Production uses docker/mantle/config.py, with secure cookies.
 printf '%s\n' \
     'SESSION_COOKIE_NAME = "nzgd_session"' \
     'SESSION_COOKIE_PATH = "/nzgd"' \

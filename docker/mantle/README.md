@@ -49,8 +49,8 @@ Contents:
   account `nzgd_map` (uid 1010, gid 1011), which runs a Docker of its own,
   without root.
 - The unit starts the container with the version that `data/current` names,
-  read-only. If the container stops, systemd starts it again after 15 seconds,
-  without end.
+  read-only. If the container stops, or a start fails, systemd starts it again
+  15 seconds later, without end.
 - Everything else is in the base folder:
 
 ```text
@@ -127,8 +127,9 @@ new version. To put it on the site:
 folder `upload/VERSION/` of its build, with a `SHA256SUMS.txt` beside the
 databases. The bot's own guide,
 [docs/the-bot.md](https://github.com/ucgmsim/geotech_extract/blob/main/docs/the-bot.md),
-says where its builds are. For a build made by hand, give its `databases/`
-folder; the other files in it are left alone.
+says where its builds are. Its folders are closed to other accounts: look in
+them with `sudo ls`. For a build made by hand, give its `databases/` folder;
+the other files in it are left alone.
 
 **2. Give the command**, with that folder in place of FOLDER. Give it inside
 `tmux` (or `screen`), so that a lost connection does not stop it; `tmux attach`
@@ -175,7 +176,7 @@ forward again: the two versions change places.
 
 | Last line | What to do |
 | --- | --- |
-| `failed: the site did not come up on VERSION, and not on BEFORE either: look at nzgd_map.service`<br>`failed: interrupted, and the site did not come up on BEFORE: look at nzgd_map.service` | **The site is down.** Check that `data/current` names BEFORE again ([section 1](#1-what-runs-where)); if not, point it there as [section 6](#6-when-the-site-is-down-or-looks-wrong) says. systemd tries to start the site every 15 seconds. Read the journal that the script printed, and mend the cause ([section 6](#6-when-the-site-is-down-or-looks-wrong) says what usually helps). The site then comes up by itself; `curl -s http://localhost:7777/nzgd/health` answers once it is up. Then give the same command again: the copy of VERSION was kept, and is used as it is. |
+| `failed: the site did not come up on VERSION, and not on BEFORE either: look at nzgd_map.service`<br>`failed: interrupted, and the site did not come up on BEFORE: look at nzgd_map.service` | **The site is down.** Check that `data/current` names BEFORE again ([section 1](#1-what-runs-where)); if not, point it there as [section 6](#6-when-the-site-is-down-or-looks-wrong) says. systemd tries to start the site again 15 seconds after each failed start. Read the journal that the script printed, and mend the cause ([section 6](#6-when-the-site-is-down-or-looks-wrong) says what usually helps). The site then comes up by itself; `curl -s http://localhost:7777/nzgd/health` answers once it is up. Then give the same command again: the copy of VERSION was kept, and is used as it is. |
 | `failed: the site did not come up on VERSION; it serves BEFORE again` | The site is up, on the data it had. VERSION passed every check, but the site did not come up on it; the journal above the line says why. Give the command once more. If it ends the same, the site stays on BEFORE: ask somebody who knows Docker to read the journal. |
 | `failed: interrupted; the site serves BEFORE again`<br>`refused: interrupted; nothing was changed` | The site is as it was. Give the command again. |
 | `refused: another update of the data is running` | Another `update-data`, install or rollback is running, perhaps in another terminal. Wait until it ends, then give the command again. |
@@ -223,8 +224,10 @@ and it prints the address of the preview.
 Then press Enter in the terminal.
 
 **4. Export** the image (on the workstation). RELEASE is the new release's id:
-today's date as eight digits, such as `20270115`. IMAGE_ID is the image's id,
-`sha256:` and 64 characters, from step 2.
+today's date as eight digits, such as `20270115`. If `docker/mantle/releases/`
+has a release of that id already (a second release on one day), use the next
+day's date. IMAGE_ID is the image's id, `sha256:` and 64 characters, from
+step 2.
 
 ```bash
 bash docker/export-tested-image.sh IMAGE_ID "$HOME/nzgd_map-bundle-RELEASE/image.tar.gz"
@@ -253,7 +256,13 @@ folder (see [section 5](#5-move-the-app-to-another-machine-or-drive)).
 
 **6. Commit.** Read `docker/mantle/releases/RELEASE/deployment.env` and
 `docker/mantle/releases/RELEASE/nzgd_map.service`. Then commit them with the
-change of the code (`git add docker/mantle/releases/RELEASE`), and push.
+change of the code, and push:
+
+```bash
+git add docker/mantle/releases/RELEASE
+git commit -m "Add release RELEASE"
+git push
+```
 
 **7. Make the bundle** (on the workstation): copy the release's files into it,
 then write their sums.
@@ -346,7 +355,8 @@ The installer ended with
 or `failed: interrupted, and release PREVIOUS did not come up: look at nzgd_map.service`.
 The site is down. The unit of PREVIOUS should be installed again, and
 `data/current` should name what it named before ([section 1](#1-what-runs-where)
-shows both). systemd tries to start the site every 15 seconds.
+shows both). systemd tries to start the site again 15 seconds after each
+failed start.
 
 1. Find the cause in the journal that the installer printed, and mend it.
    [Section 6](#6-when-the-site-is-down-or-looks-wrong) says what usually helps.
@@ -377,7 +387,7 @@ the release before it, as its `deployment.env` names it.
 | `failed: release RELEASE did not come up; the service is stopped, as it was`<br>`failed: interrupted; the service is stopped, as it was` | (Without `--update`, as in [section 5](#5-move-the-app-to-another-machine-or-drive).) Nothing serves, as before. Read the journal above the line, mend the cause, and give the command again. If the line above it says that a data folder is kept, the unit or the links of `data/` could not be put back: ask somebody who knows these scripts. |
 | `refused: run this with sudo on Mantle` | Give it with `sudo`, on Mantle. |
 | `refused: give --update to replace the running release, and --data FOLDER to bring data with it` | Give `--update`. Give `--data FOLDER` only to bring a version with the release ([section 4](#4-when-the-databases-change-shape)). |
-| `refused: the release that runs is not PREVIOUS, or it is not healthy; look at deployment.env and at nzgd_map.service` | The line above it says which. `Release RELEASE is installed already.`: nothing to do. `The unit that is installed is not ...`: the release files name another PREVIOUS than the release that runs. RELEASE was never installed, so remove its folder (`git rm -r docker/mantle/releases/RELEASE`), and go again from step 5. `nzgd_map.service is not running.` or `Its container is: ...`: the site is down or unwell; see [section 6](#6-when-the-site-is-down-or-looks-wrong) first. `Drop-in files change nzgd_map.service.`: someone changed the unit by hand (`systemctl cat nzgd_map.service` shows the files); ask them. `The image of release PREVIOUS, ..., is not in the Docker of nzgd_map.`: load it from its archive ([section 1](#1-what-runs-where)). |
+| `refused: the release that runs is not PREVIOUS, or it is not healthy; look at deployment.env and at nzgd_map.service` | The line above it says which. `Release RELEASE is installed already.`: nothing to do. `The unit that is installed is not ...`: the release files name another PREVIOUS than the release that runs. RELEASE was never installed, so remove its folder (`git rm -r docker/mantle/releases/RELEASE`), and go again from step 5. `nzgd_map.service is not running.` or `Its container is: ...`: the site is down or unwell; see [section 6](#6-when-the-site-is-down-or-looks-wrong) first. Where PREVIOUS cannot be made healthy, and RELEASE is to take its place: stop the service (`sudo systemctl stop nzgd_map.service`), and install without `--update`, with `--data FOLDER` where the base folder has no data yet. The site is down until RELEASE is up, and there is no release to fall back on. `Drop-in files change nzgd_map.service.`: someone changed the unit by hand (`systemctl cat nzgd_map.service` shows the files); ask them. `The image of release PREVIOUS, ..., is not in the Docker of nzgd_map.`: load it from its archive ([section 1](#1-what-runs-where)). |
 | `refused: the site is running; give --update` | Give `--update`. |
 | `refused: there is no data on this base yet: give --data FOLDER` | A first install on a machine needs a version: give `--data FOLDER` ([section 5](#5-move-the-app-to-another-machine-or-drive)). |
 | `refused: the station file geoNet_stats+2023-06-28.ll is missing: put it in /mnt/new_data/web_apps/nzgd_map/data/` | Copy the station file there, as [section 5](#5-move-the-app-to-another-machine-or-drive) says. |
@@ -417,7 +427,7 @@ release before it.
 
 | Last line | What to do |
 | --- | --- |
-| `failed: release PREVIOUS did not come up: look at nzgd_map.service` | **The site is down.** The unit of PREVIOUS is installed, and systemd tries to start it every 15 seconds. Read the journal that the rollback printed, and mend the cause ([section 6](#6-when-the-site-is-down-or-looks-wrong)). Then give the same rollback again: it starts PREVIOUS and checks it. |
+| `failed: release PREVIOUS did not come up: look at nzgd_map.service` | **The site is down.** The unit of PREVIOUS is installed, and systemd tries to start it again 15 seconds after each failed start. Read the journal that the rollback printed, and mend the cause ([section 6](#6-when-the-site-is-down-or-looks-wrong)). Then give the same rollback again: it starts PREVIOUS and checks it. |
 | `refused: interrupted; the site was not touched` | Give the command again. |
 | `refused: another update of the data is running` | Wait until the other command ends, then give it again. |
 | `refused: run this with sudo on Mantle` | Give it with `sudo`, on Mantle. |
@@ -536,6 +546,9 @@ sudo -u nzgd_map /usr/bin/docker --host unix:///run/user/1010/docker.sock ps --a
 curl -s http://localhost:7777/nzgd/health
 ```
 
+In turn they show whether the unit runs, and since when; the last lines that
+the unit and the app wrote; the container and its state; and the app's own
+answer, with the build that it serves.
 The last answers only while the app is up. When the site starts well, the
 journal says `NZGD application and database checks passed.` Otherwise:
 
@@ -559,8 +572,11 @@ journal says `NZGD application and database checks passed.` Otherwise:
   sudo -u nzgd_map env XDG_RUNTIME_DIR=/run/user/1010 systemctl --user status docker.service
   ```
 
-- **`/mnt/new_data` is not mounted** (`mountpoint /mnt/new_data` says so). The
-  unit waits for it. Ask whoever looks after the server's drives.
+- **`/mnt/new_data` is not mounted** (`mountpoint /mnt/new_data` says so).
+  Each start fails, because the unit's script is not found: the journal shows
+  systemd's own line, with `status=203/EXEC`. systemd tries again 15 seconds
+  after each failed start, until the drive is there. Ask whoever looks after
+  the server's drives.
 - **A disk is full.** `df -h /mnt/new_data /home` shows it. Remove what
   [section 7](#7-what-may-be-removed-by-hand) allows.
 - **The image is missing** (the journal says `No such image`). Load it from its
@@ -572,11 +588,14 @@ journal says `NZGD application and database checks passed.` Otherwise:
   sudo ln -sfn VERSION /mnt/new_data/web_apps/nzgd_map/data/current
   ```
 
-Once the cause is mended, systemd starts the site again by itself within 15
-seconds, or at once with `sudo systemctl restart nzgd_map.service`.
+Once the cause is mended, systemd starts the site by itself at its next try,
+15 seconds after the last failed start, or at once with
+`sudo systemctl restart nzgd_map.service`.
 
 **If the site looks wrong:**
 
+- **The map shows another build than you expect**: [section 1](#1-what-runs-where)
+  says how to see which version the site serves, and which release runs.
 - **Pages without colours and layout**: the visitor's browser could not load
   the stylesheet from unpkg.com. The site works without it, and nothing on
   Mantle is wrong. [docs/data.md](../../docs/data.md#the-stylesheet) says why
