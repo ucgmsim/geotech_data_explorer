@@ -349,6 +349,7 @@ def note_owner(paths, owner):
 
 def install(state):
     # The real install does the work, without the owner, which is noted.
+    wait_if_asked("install")
     real, owner, group, directory, folder, operands = [state["install"]], "", "", False, None, []
     position = 0
     while position < len(args):
@@ -481,6 +482,8 @@ def systemctl(state, args):
         pass
     elif args == ["is-active", "--quiet", "nzgd_map.service"]:
         sys.exit(0 if state["active"] else 3)
+    elif args == ["is-enabled", "--quiet", "nzgd_map.service"]:
+        sys.exit(0 if state["enabled"] and os.path.exists(unit) else 1)
     elif args == ["show", "nzgd_map.service", "-p", "DropInPaths", "--value"]:
         print(state["drop_ins"])
     else:

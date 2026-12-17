@@ -12,6 +12,7 @@
 #
 # The functions set, for the caller:
 #   data_refusal   the line to end with when a function refuses ("refused: ...")
+#   data_version   the name of the version that data_name gave a folder
 #   data_incoming  the temporary folder of a copy that is not finished
 #   data_made      the version's folder that this run made. data_discard removes
 #                  it; the caller clears this variable once that folder serves.
@@ -76,6 +77,30 @@ data_version_of() {  # FOLDER
     printf '%s\n' "$name"
 }
 
+# Check that FOLDER (a resolved path) may be given as data, and set
+# data_version to its version's name. FOLDER is a folder outside data/ that
+# holds the three databases, or the folder of a version directly under data/,
+# which is then used as it is. Where it may not be given, data_refusal says why.
+data_name() {  # FOLDER
+    local source=$1 inside own
+    data_version=""
+    inside=$(realpath -m -- "$data_base/data") || return 1
+    if [[ $source == "$inside" || $source == "$inside"/* ]]; then
+        data_refusal="refused: $source is already inside the app's data folder"
+        own=$(basename -- "$source")
+        [[ $(dirname -- "$source") == "$inside" && $own != .* ]] || return 1
+        data_has_files "$source" || return 1
+        data_version=$(data_version_of "$source") && [[ $data_version == "$own" ]] \
+            || { data_version=""; return 1; }
+    else
+        data_refusal="refused: $source does not hold curated.db, site_context.db and vs30_estimates.db"
+        data_has_files "$source" || return 1
+        data_refusal="refused: the build id of $source cannot be used as a folder name"
+        data_version=$(data_version_of "$source") || return 1
+    fi
+    data_refusal=""
+}
+
 # SQLite's own check of database files, read-only. Silent where all are whole.
 data_sqlite_check() {  # FILE...
     # -I: never import a module from the current folder; root runs this.
@@ -125,13 +150,32 @@ data_discard() {
 # reads it under another id), and checked: against SHA256SUMS.txt where that
 # file is beside the databases, else by SQLite. Only then is it renamed to
 # data/VERSION, so that a folder of that name is always whole.
+# Where data/VERSION is here already (the same data given again, after a
+# rollback or a failure), it is used as it is if it is FOLDER itself, or if
+# its three files are those of FOLDER, byte for byte. It is not this run's
+# folder then: data_made stays empty, so that no failure removes it.
 data_place() {  # FOLDER VERSION
     local source=$1 version=$2 data_dir=$data_base/data name line actual
     local -A expected=()
     data_refusal="refused: $source does not hold curated.db, site_context.db and vs30_estimates.db"
     data_has_files "$source" || return 1
-    data_refusal="refused: a data folder named $version is already here"
-    [[ ! -e $data_dir/$version && ! -L $data_dir/$version ]] || return 1
+    if [[ -e $data_dir/$version || -L $data_dir/$version ]]; then
+        if [[ ! -L $data_dir/$version && $(realpath -e -- "$data_dir/$version") == "$source" ]]; then
+            echo "data/$version is used as it is."
+            data_refusal=""
+            return 0
+        fi
+        data_refusal="refused: a data folder named $version is already here, with other data in it"
+        [[ -d $data_dir/$version && ! -L $data_dir/$version ]] || return 1
+        data_has_files "$data_dir/$version" || return 1
+        echo "data/$version is here already: comparing it with $source; this can take some minutes."
+        for name in curated.db site_context.db vs30_estimates.db; do
+            cmp -s -- "$source/$name" "$data_dir/$version/$name" || return 1
+        done
+        echo "data/$version holds the same data, and is used as it is."
+        data_refusal=""
+        return 0
+    fi
 
     # Read the sums first: a file without one is refused before 4 GB are copied.
     # sha256sum writes "SUM  NAME", or "SUM *NAME"; other lines are left alone.
@@ -262,10 +306,10 @@ except (ValueError, KeyError, TypeError):
 }
 
 # Wait until the service is active and its container runs data_image and is
-# healthy: up to 240 seconds, while systemd starts it. An older release, on
-# another base, has no more than this to show that it is up.
-data_healthy() {
-    local state deadline=$((SECONDS + 240))
+# healthy: up to WAIT seconds (240), while systemd starts it. An older release,
+# on another base, has no more than this to show that it is up.
+data_healthy() {  # [WAIT]
+    local wait=${1:-240} state deadline=$((SECONDS + ${1:-240}))
     while :; do
         state=""
         if systemctl is-active --quiet nzgd_map.service; then
@@ -284,7 +328,7 @@ data_healthy() {
         esac
         # Not up yet: systemd may still be starting it.
         if (( SECONDS >= deadline )); then
-            echo "The site was not healthy within 240 seconds." >&2
+            echo "The site was not healthy within $wait seconds." >&2
             return 1
         fi
         sleep 2
@@ -295,11 +339,11 @@ data_healthy() {
 # service is active; its container runs the release's image and is healthy;
 # the container's /data is FOLDER (two folders can hold one build); and the
 # health address answers with FOLDER's build id (not another container's).
-data_serves() {  # FOLDER
+data_serves() {  # FOLDER [WAIT]
     local folder build mount served
     folder=$(realpath -e -- "$1") || return 1
     build=$(data_build_id "$folder") || return 1
-    data_healthy || return 1
+    data_healthy "${2:-240}" || return 1
     mount=$("${data_docker[@]}" container inspect \
         --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}' \
         nzgd_map.service) || return 1
@@ -313,4 +357,64 @@ data_serves() {  # FOLDER
         return 1
     fi
     printf '%s\n' "$build"
+}
+
+# "Healthy again": the previous release, with data_image its image, serves.
+# On this base, that is data_serves on what data/current names. On another
+# base (an older release, which reads no data/current and has no health
+# address), its container healthy on its image is all it shows.
+data_previous_up() {  # PREVIOUS_BASE [WAIT]
+    if [[ $1 == "$data_base" ]]; then
+        data_serves "$data_base/data/current" "${2:-240}" >/dev/null
+    else
+        data_healthy "${2:-240}"
+    fi
+}
+
+# Make the app's update-data command (BASE/update-data) a link to the
+# update-data.sh of release RELEASE_ID; remove it where no RELEASE_ID is given,
+# or that release has none on this base.
+data_link_update() {  # [RELEASE_ID]
+    local script=releases/${1:-}/update-data.sh
+    if [[ -n ${1:-} && -f $data_base/$script ]]; then
+        ln -sfn -- "$script" "$data_base/.update-data.new" \
+            && mv -T -- "$data_base/.update-data.new" "$data_base/update-data"
+    else
+        rm -f -- "$data_base/update-data"
+    fi
+}
+
+# Print the version that RELEASE_FOLDER/previous-data names: what data/current
+# named when that release was installed, which its rollback --with-data goes
+# back to. Fail where there is no such file, or no plain name in it.
+data_previous_data() {  # RELEASE_FOLDER
+    local name=""
+    [[ -f $1/previous-data ]] || return 1
+    IFS= read -r name <"$1/previous-data" || [[ -n $name ]] || return 1
+    [[ $name =~ ^[A-Za-z0-9._+-]+$ && $name != .* ]] || return 1
+    printf '%s\n' "$name"
+}
+
+# List the version folders in data/ that nothing names any more: neither
+# data/current, nor data/previous, nor the previous-data of RELEASE_FOLDER
+# (the release that runs), to which its rollback may go back. Removes none.
+data_list_unused() {  # RELEASE_FOLDER
+    local data now before kept folder name unused=()
+    data=$(realpath -e -- "$data_base/data") || return 0
+    now=$(realpath -e -- "$data/current" 2>/dev/null) || now=""
+    before=$(realpath -e -- "$data/previous" 2>/dev/null) || before=""
+    kept=""
+    if name=$(data_previous_data "$1"); then
+        kept=$(realpath -e -- "$data/$name" 2>/dev/null) || kept=""
+    fi
+    for folder in "$data"/*/; do
+        folder=${folder%/}
+        [[ -d $folder && ! -L $folder ]] || continue
+        [[ $folder != "$now" && $folder != "$before" && $folder != "$kept" ]] || continue
+        unused+=("$folder")
+    done
+    if (( ${#unused[@]} )); then
+        echo "These older folders are no longer used and may be removed by hand:"
+        printf '%s\n' "${unused[@]}"
+    fi
 }

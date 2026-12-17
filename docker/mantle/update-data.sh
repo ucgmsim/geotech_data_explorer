@@ -6,9 +6,10 @@
 #   sudo /mnt/new_data/web_apps/nzgd_map/update-data --back
 #
 # FOLDER holds curated.db, site_context.db and vs30_estimates.db. The script
-# copies them to data/<version>/, checks the copy with the app's own code,
-# points data/current at it and restarts the site. If the site does not come
-# up on the new data, it points data/current back and restarts again.
+# copies them to data/<version>/ (a version that is there already, with the
+# same data, is used as it is), checks it with the app's own code, points
+# data/current at it and restarts the site. If the site does not come up on
+# the new data, it points data/current back and restarts again.
 #
 # Its last line says what happened: "done:", "refused:" (nothing was
 # changed) or "failed:" (something was changed, and was put back).
@@ -127,7 +128,6 @@ cmp -s -- "$update_unit" "$update_release/nzgd_map.service" \
 [[ -L $data_base/data/current && -d $data_base/data/current ]] \
     || end_with "refused: data/current does not name a data folder, so there would be nothing to go back to"
 data_lock || end_with "refused: another update of the data is running"
-update_data=$(realpath -e -- "$data_base/data")
 update_before_folder=$(realpath -e -- "$data_base/data/current")
 update_before=$(basename -- "$update_before_folder")
 
@@ -141,12 +141,11 @@ else
     # The folder may be given with a slash at its end, relative, or as a link.
     update_source=$(realpath -e -- "$1" 2>/dev/null) && [[ -d $update_source ]] \
         || end_with "refused: $1 does not hold curated.db, site_context.db and vs30_estimates.db"
-    [[ $update_source != "$update_data" && $update_source != "$update_data"/* ]] \
-        || end_with "refused: $update_source is already inside the app's data folder"
-    data_has_files "$update_source" \
-        || end_with "refused: $update_source does not hold curated.db, site_context.db and vs30_estimates.db"
-    update_version=$(data_version_of "$update_source") \
-        || end_with "refused: the build id of $update_source cannot be used as a folder name"
+    data_name "$update_source" || end_with "$data_refusal"
+    update_version=$data_version
+    [[ $update_version != "$update_before" ]] \
+        || end_with "refused: the site serves $update_version already"
+    # A version that is here already is used as it is, where it holds the same data.
     data_place "$update_source" "$update_version" || end_with "$data_refusal"
 fi
 # With --back too: this release may not read the earlier data.
@@ -170,17 +169,5 @@ if (( update_back )); then
 else
     update_last="done: the site serves $update_version (build $update_build); before it served $update_before"
 fi
-update_now=$(realpath -e -- "$data_base/data/current")
-update_then=$(realpath -e -- "$data_base/data/previous" 2>/dev/null) || update_then=""
-update_older=()
-for update_folder in "$update_data"/*/; do
-    update_folder=${update_folder%/}
-    [[ -d $update_folder && ! -L $update_folder ]] || continue
-    [[ $update_folder != "$update_now" && $update_folder != "$update_then" ]] || continue
-    update_older+=("$update_folder")
-done
-if (( ${#update_older[@]} )); then
-    echo "These older folders are no longer used and may be removed by hand:"
-    printf '%s\n' "${update_older[@]}"
-fi
+data_list_unused "$update_release"
 exit 0

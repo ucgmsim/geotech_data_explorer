@@ -53,13 +53,15 @@ KEY = "0123456789abcdef" * 4
 SECRET = f"SECRET_KEY={KEY}\n"
 # Modules that root's python3 would import from the folder it is started in.
 PLANTED = ["json", "secrets", "shutil", "sqlite3"]
+# A version that update-data brings after a release was installed.
+LATER, LATER_BUILD = "2027-02-01_gex-1.1.0", "2027-02-01T00:00:00Z-later05"
 # The bot's folder is named "databases": its version is named for its build.
 SOURCE_VERSION = "build-" + NEW_BUILD.replace(":", "")
 
 EXECUTABLE = ["container-service.sh", "install-public.sh", "rollback-public.sh"]
 EXECUTABLE += ["update-data.sh"]
 READABLE = ["SHA256SUMS", "config.py", "data-lib.sh", "deployment.env"]
-READABLE += ["nzgd_map.service"]
+READABLE += ["image.tar.gz", "nzgd_map.service"]
 
 GUARD = "refused: run this with sudo on Mantle"
 USAGE = (
@@ -260,6 +262,8 @@ class Mantle(Machine):
         current, previous = OLD, EARLIER
         if runs == "second":
             self.make_installed(SECOND, SECOND_IMAGE, FIRST, FIRST_IMAGE)
+            # SECOND was installed with NEW while OLD served.
+            (self.base / "releases" / SECOND / "previous-data").write_text(OLD + "\n")
             current, previous = NEW, OLD
             make_version(self.data / NEW, NEW_BUILD)
         for name, build in [(EARLIER, EARLIER_BUILD), (OLD, OLD_BUILD)]:
@@ -287,7 +291,9 @@ class Mantle(Machine):
         shutil.copy(before, folder / "previous-nzgd_map.service")
 
     def write_sums(self) -> None:
-        names = sorted(path.name for path in self.stage.iterdir())
+        names = sorted(
+            path.name for path in self.stage.iterdir() if path.name != "SHA256SUMS"
+        )
         lines = [
             f"{hashlib.sha256((self.stage / name).read_bytes()).hexdigest()}  {name}"
             for name in names
@@ -322,6 +328,11 @@ class Mantle(Machine):
     def start_rollback(self, release: str, *arguments: str, **options: object):
         script = str(self.base / "releases" / release / "rollback-public.sh")
         return self.launch(["bash", script, *arguments], cwd=self.elsewhere, **options)
+
+    def update_data(self, *arguments: str, **options: object) -> Run:
+        """Run update-data through the base's link, as the README gives it."""
+        command = [str(self.base / "update-data"), *arguments]
+        return self.execute(command, cwd=self.elsewhere, **options)
 
     def rollback(self, release: str, *arguments: str, **options: object) -> Run:
         script = str(self.base / "releases" / release / "rollback-public.sh")
@@ -549,6 +560,10 @@ def test_data_given_with_a_release_is_checked_by_the_new_image(tmp_path: Path):
     previous = mantle.base / "releases" / SECOND / "previous-nzgd_map.service"
     assert previous.read_text() == mantle.unit_of(FIRST)
     assert "Loading" in run.output and "Copying the session key" not in run.output
+    # What the rollback --with-data goes back to: the data served before.
+    assert (
+        mantle.base / "releases" / SECOND / "previous-data"
+    ).read_text() == OLD + "\n"
 
 
 def test_a_later_release_serves_the_data_that_runs(tmp_path: Path):
@@ -567,6 +582,24 @@ def test_a_later_release_serves_the_data_that_runs(tmp_path: Path):
     assert sorted(after) == sorted([*before, ".lock"])
     assert run.state["running_image"] == SECOND_IMAGE
     assert mantle.unit.read_text() == mantle.unit_of(SECOND)
+    previous_data = mantle.base / "releases" / SECOND / "previous-data"
+    assert previous_data.read_text() == OLD + "\n"
+    assert previous_data.stat().st_mode & 0o777 == 0o644
+
+
+def test_the_data_that_runs_is_read_once_the_lock_is_held(tmp_path: Path):
+    mantle = make(tmp_path, "first")
+    process = mantle.start_install("--update", block={"install": [1]})
+    mantle.wait_until_blocked("install", process)
+    # update-data switches the data while the installer waits for the lock.
+    (mantle.data / "current.new").symlink_to(EARLIER)
+    (mantle.data / "current.new").rename(mantle.data / "current")
+    mantle.release_block("install")
+    run = mantle.finish(process)
+    assert run.last == done(SECOND, EARLIER, EARLIER_BUILD)
+    assert run.state["checked"] == [str(mantle.data / EARLIER)]
+    previous_data = mantle.base / "releases" / SECOND / "previous-data"
+    assert previous_data.read_text() == EARLIER + "\n"
 
 
 def test_a_machine_where_the_app_does_not_run(tmp_path: Path):
@@ -647,7 +680,9 @@ def test_wrong_usage_of_the_rollback_is_refused(tmp_path: Path, arguments: list[
     assert not run.calls("systemctl") and not run.calls("sudo")
 
 
-@pytest.mark.parametrize("fault", ["another unit", "a drop-in", "stopped", "unhealthy"])
+@pytest.mark.parametrize(
+    "fault", ["another unit", "a drop-in", "stopped", "unhealthy", "no image"]
+)
 def test_an_update_needs_the_previous_release_running_and_healthy(
     tmp_path: Path, fault: str
 ):
@@ -659,11 +694,17 @@ def test_an_update_needs_the_previous_release_running_and_healthy(
         "a drop-in": {"drop_ins": "/etc/systemd/system/nzgd_map.service.d/x.conf"},
         "stopped": {"active": False},
         "unhealthy": {"health": "unhealthy"},
+        "no image": {"images": [UNUSED_IMAGE, OLD_IMAGE]},
     }[fault]
     unit = mantle.unit.read_text()
     run = mantle.install("--update", "--data", str(mantle.source), **options)
     assert run.last == runs_not(FIRST)
     assert run.returncode != 0
+    if fault == "no image":
+        assert run.lines[-2] == (
+            f"The image of release {FIRST}, {FIRST_IMAGE}, "
+            "is not in the Docker of nzgd_map."
+        )
     assert mantle.unit.read_text() == unit
     assert not run.calls("systemctl").count(["stop", "nzgd_map.service"])
     assert not (mantle.data / SOURCE_VERSION).exists()
@@ -740,6 +781,23 @@ def test_data_that_the_new_release_cannot_read_needs_data_given(tmp_path: Path):
     assert_untouched(mantle, run, mantle.unit_of(FIRST), FIRST_IMAGE)
 
 
+def test_a_release_for_another_base_is_refused(tmp_path: Path):
+    mantle = make(tmp_path, "old")
+    env = mantle.stage / "deployment.env"
+    env.write_text(env.read_text().replace(str(mantle.base), str(mantle.old), 1))
+    mantle.write_sums()
+    old = tree(mantle.old)
+    run = mantle.install("--update", "--data", str(mantle.source))
+    reason = (
+        f"deployment.env gives NZGD_MAP_BASE={mantle.old}; "
+        f"this installer installs only in {mantle.base}."
+    )
+    assert run.lines[-2:] == [reason, STEP_FAILED]
+    assert tree(mantle.old) == old
+    assert not mantle.base.exists()
+    assert_untouched(mantle, run, mantle.unit_of(OLD_RELEASE), OLD_IMAGE)
+
+
 @pytest.mark.parametrize("fault", ["a staged file differs", "the settings"])
 def test_any_other_failure_before_the_service_is_touched(tmp_path: Path, fault: str):
     mantle = make(tmp_path, "first")
@@ -775,6 +833,34 @@ def test_a_unit_kept_by_an_earlier_run_is_not_written_over(tmp_path: Path):
 
 
 # ============================================ the new release does not come up
+
+
+def kept(mantle: Mantle) -> str:
+    """The line that names the data folder a failed run keeps."""
+    folder = mantle.data / SOURCE_VERSION
+    return f"{folder} is kept: the same command, given again, uses it."
+
+
+def test_a_failed_step_of_the_putting_back_starts_nothing(tmp_path: Path):
+    mantle = make(tmp_path, "first")
+    process = mantle.start_install(
+        "--update", "--data", str(mantle.source), block={"start": [1]}
+    )
+    mantle.wait_until_blocked("start", process)
+    # The unit that was kept cannot be put back: a folder is in its place.
+    saved = mantle.base / "releases" / SECOND / "previous-nzgd_map.service"
+    saved.unlink()
+    saved.mkdir()
+    mantle.set(start_faults=["fail"])
+    mantle.release_block("start")
+    run = mantle.finish(process)
+    assert run.last == not_back(SECOND, FIRST)
+    assert f"Starting release {FIRST} again" not in run.output
+    assert run.lines.count(JOURNAL) == 1
+    assert run.lines[-2] == kept(mantle)
+    assert run.state["starts"] == [SECOND]
+    # The links are back all the same.
+    assert mantle.links() == {"current": OLD, "previous": EARLIER}
 
 
 @pytest.mark.parametrize("fault", ["fail", "other image"])
@@ -859,7 +945,7 @@ def test_a_failed_return_is_not_called_a_success(tmp_path: Path, how: str):
         assert run.lines.count(JOURNAL) == 1
     assert run.returncode != 0
     assert not any(line.startswith("done:") for line in run.lines)
-    assert run.lines[-2] == JOURNAL
+    assert run.lines[-3:-1] == [JOURNAL, kept(mantle)]
     # The files are back, and nothing is removed.
     assert mantle.unit.read_text() == mantle.unit_of(FIRST)
     assert mantle.links() == {"current": OLD, "previous": EARLIER}
@@ -897,6 +983,88 @@ def test_without_update_a_failed_start_leaves_the_service_stopped(
     assert not run.state["enabled"] and not run.state["active"]
     assert mantle.links() == {"current": None, "previous": None}
     assert not (mantle.data / SOURCE_VERSION).exists()
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_without_update_the_unit_is_left_enabled_or_disabled_as_it_was(
+    tmp_path: Path, enabled: bool
+):
+    # Release 20261006 is installed, stopped by hand, and enabled or not.
+    mantle = make(tmp_path, "old")
+    mantle.set(active=False, enabled=enabled)
+    run = mantle.install("--data", str(mantle.source), start_faults=["fail"])
+    assert run.last == (
+        f"failed: release {FIRST} did not come up; the service is stopped, as it was"
+    )
+    assert mantle.unit.read_text() == mantle.unit_of(OLD_RELEASE)
+    assert run.state["enabled"] == enabled
+    assert ["disable", "--quiet", "nzgd_map.service"] in run.calls(
+        "systemctl"
+    ) or enabled
+
+
+# ================================================ the same data given again
+
+
+def test_the_same_data_after_the_move_was_rolled_back(tmp_path: Path):
+    mantle = make(tmp_path, "old")
+    command = ["--update", "--data", str(mantle.source)]
+    assert mantle.install(*command).last == done(FIRST, SOURCE_VERSION, NEW_BUILD)
+    run = mantle.rollback(FIRST)
+    assert run.last == f"done: release {OLD_RELEASE} serves again"
+    # data/current still names the version on the new base: it is used, and
+    # no link is switched.
+    run = mantle.install(*command)
+    assert run.last == done(FIRST, SOURCE_VERSION, NEW_BUILD)
+    assert (
+        f"data/current names {SOURCE_VERSION} already: it is used as it is, "
+        "and no link is switched." in run.lines
+    )
+    assert mantle.links() == {"current": SOURCE_VERSION, "previous": None}
+    assert run.state["checked"][-1:] == [str(mantle.data / SOURCE_VERSION)]
+
+
+def test_the_same_data_after_neither_release_came_up(tmp_path: Path):
+    mantle = make(tmp_path, "first")
+    command = ["--update", "--data", str(mantle.source)]
+    run = mantle.install(*command, every_start_fails=True)
+    assert run.last == not_back(SECOND, FIRST)
+    # Someone brings release FIRST up again by hand, then gives the command.
+    mantle.set(every_start_fails=False)
+    mantle.execute([str(mantle.bin / "systemctl"), "start", "nzgd_map.service"])
+    mantle.record("cp")
+    run = mantle.install(*command)
+    assert run.last == done(SECOND, SOURCE_VERSION, NEW_BUILD)
+    assert f"data/{SOURCE_VERSION} holds the same data, and is used as it is." in (
+        run.lines
+    )
+    assert not run.calls("cp")
+    assert mantle.links() == {"current": SOURCE_VERSION, "previous": OLD}
+
+
+def test_the_same_data_after_a_rollback_with_data(tmp_path: Path):
+    mantle = make(tmp_path, "first")
+    command = ["--update", "--data", str(mantle.source)]
+    assert mantle.install(*command).last == done(SECOND, SOURCE_VERSION, NEW_BUILD)
+    assert mantle.rollback(SECOND, "--with-data").last == (
+        f"done: release {FIRST} serves again"
+    )
+    assert mantle.links() == {"current": OLD, "previous": SOURCE_VERSION}
+    run = mantle.install(*command)
+    assert run.last == done(SECOND, SOURCE_VERSION, NEW_BUILD)
+    assert mantle.links() == {"current": SOURCE_VERSION, "previous": OLD}
+
+
+def test_a_version_folder_under_data_is_used_as_it_is(tmp_path: Path):
+    mantle = make(tmp_path, "first")
+    mantle.record("cp")
+    mantle.record("cmp")
+    run = mantle.install("--update", "--data", str(mantle.data / EARLIER))
+    assert run.last == done(SECOND, EARLIER, EARLIER_BUILD)
+    assert mantle.links() == {"current": EARLIER, "previous": OLD}
+    assert not run.calls("cp")
+    assert not any(call[-1].endswith(".db") for call in run.calls("cmp"))
+    assert run.state["checked"] == [str(mantle.data / EARLIER)]
 
 
 # ============================================================= interruptions
@@ -967,7 +1135,9 @@ def test_a_rollback_moves_the_update_data_link(tmp_path: Path, runs: str):
         assert run.state["running_image"] == OLD_IMAGE and run.state["kind"] == "old"
 
 
-def test_a_rollback_with_data_swaps_the_links_before_the_start(tmp_path: Path):
+def test_a_rollback_with_data_goes_back_to_the_earlier_data_before_the_start(
+    tmp_path: Path,
+):
     mantle = make(tmp_path, "second")
     mantle.record("ln")
     run = mantle.rollback(SECOND, "--with-data")
@@ -985,15 +1155,75 @@ def test_a_rollback_with_data_swaps_the_links_before_the_start(tmp_path: Path):
     assert (mantle.data / NEW).is_dir() and (mantle.data / OLD).is_dir()
 
 
-@pytest.mark.parametrize("previous", ["none", "a link to nothing"])
-def test_a_rollback_with_data_needs_earlier_data(tmp_path: Path, previous: str):
+@pytest.mark.parametrize("earlier", ["not named", "removed"])
+def test_a_rollback_with_data_needs_earlier_data(tmp_path: Path, earlier: str):
     mantle = make(tmp_path, "second")
-    (mantle.data / "previous").unlink()
-    if previous == "a link to nothing":
-        (mantle.data / "previous").symlink_to("2026-01-01_gex-0.1.0")
+    if earlier == "not named":
+        (mantle.base / "releases" / SECOND / "previous-data").unlink()
+    else:
+        shutil.rmtree(mantle.data / OLD)
     run = mantle.rollback(SECOND, "--with-data")
     assert run.last == NO_EARLIER
+    if earlier == "removed":
+        assert run.lines[-2] == (
+            f"data/{OLD}, the data that release {FIRST} served, is not here any more."
+        )
     assert_untouched(mantle, run, mantle.unit_of(SECOND), SECOND_IMAGE)
+    assert mantle.links() == {"current": NEW, "previous": OLD}
+
+
+def test_a_rollback_with_data_after_a_later_update_of_the_data(tmp_path: Path):
+    mantle = make(tmp_path, "second")
+    later = make_version(mantle.folder / "upload" / LATER, LATER_BUILD)
+    run = mantle.update_data(str(later))
+    assert run.last.startswith(f"done: the site serves {LATER}"), run.output
+    assert mantle.links() == {"current": LATER, "previous": NEW}
+    # OLD is no longer data/previous, but the rollback goes back to it, so it
+    # is not offered for removal.
+    assert str(mantle.data / OLD) not in run.lines
+    run = mantle.rollback(SECOND, "--with-data")
+    assert run.last == f"done: release {FIRST} serves again"
+    assert mantle.links() == {"current": OLD, "previous": LATER}
+    assert run.state["checked"][-1] == str(mantle.data / OLD)
+    assert run.state["mount"] == str(mantle.data / OLD)
+
+
+@pytest.mark.parametrize("runs", ["second", "first"])
+def test_a_rollback_given_twice_changes_nothing_the_second_time(
+    tmp_path: Path, runs: str
+):
+    mantle = make(tmp_path, runs)
+    release, previous = (SECOND, FIRST) if runs == "second" else (FIRST, OLD_RELEASE)
+    arguments = ["--with-data"] if runs == "second" else []
+    assert mantle.rollback(release, *arguments).last == (
+        f"done: release {previous} serves again"
+    )
+    data = mantle.links()
+    calls = len(mantle.state()["calls"])
+    run = mantle.rollback(release, *arguments)
+    assert run.lines[-2:] == [
+        f"Release {previous} serves already; nothing was changed.",
+        f"done: release {previous} serves again",
+    ]
+    assert mantle.links() == data
+    for call in run.state["calls"][calls:]:
+        assert call[:2] != ["systemctl", "stop"] and call[:2] != ["systemctl", "start"]
+
+
+def test_a_rollback_given_again_after_a_failed_start(tmp_path: Path):
+    mantle = make(tmp_path, "second")
+    run = mantle.rollback(SECOND, "--with-data", start_faults=["fail"])
+    assert (
+        run.last == f"failed: release {FIRST} did not come up: look at nzgd_map.service"
+    )
+    assert mantle.links() == {"current": OLD, "previous": NEW}
+    # Its unit is installed, and it does not serve: the rollback goes on, on
+    # the same data, and does not say that release SECOND is stopped.
+    run = mantle.rollback(SECOND, "--with-data")
+    assert run.last == f"done: release {FIRST} serves again"
+    assert f"Stopping release {SECOND}" not in run.output
+    assert mantle.links() == {"current": OLD, "previous": NEW}
+    assert run.state["mount"] == str(mantle.data / OLD)
 
 
 def test_a_rollback_with_data_to_the_old_base_is_refused(tmp_path: Path):

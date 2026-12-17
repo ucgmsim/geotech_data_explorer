@@ -10,7 +10,8 @@
 # machine, or a service that was stopped by hand).
 # --data FOLDER brings a version of the databases: FOLDER holds curated.db,
 # site_context.db and vs30_estimates.db. They are copied to data/<version>/
-# and served from the first start of this release. Without --data the release
+# (a version that is there already, with the same data, is used as it is) and
+# served from the first start of this release. Without --data the release
 # serves what data/current names.
 #
 # Everything is checked while the release that runs keeps serving. Only then
@@ -28,13 +29,17 @@ umask 022
 install_stage=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
 install_unit=/etc/systemd/system/nzgd_map.service
 install_executable=(container-service.sh install-public.sh rollback-public.sh update-data.sh)
-install_readable=(config.py data-lib.sh deployment.env nzgd_map.service SHA256SUMS)
+# The image's archive is kept too: the image store is on another disk, and the
+# archive is the way to make the image again.
+install_readable=(config.py data-lib.sh deployment.env image.tar.gz nzgd_map.service SHA256SUMS)
 install_last=""          # the line the script ends with
 install_phase=checking   # checking: the service is not touched; touched; done
 install_interrupt=0      # 1 after Ctrl-C, a kill or a lost connection
 install_update=0         # 1 with --update
 install_data=""          # the FOLDER of --data, as it was given
 install_had_unit=0       # 1 where a unit was installed before this run
+install_was_enabled=0    # 1 where it was enabled before this run
+install_switch=0         # 1 where this run is to point data/current at new data
 install_switched=0       # 1 once this run has begun to switch data/current
 install_before_current=""   # what data/current and data/previous named before
 install_before_previous=""
@@ -83,35 +88,33 @@ install_previous_runs() {
         echo "Its container is: $state." >&2
         return 1
     fi
-    [[ $("${data_docker[@]}" image inspect --format '{{.Id}}' "$NZGD_MAP_PREVIOUS_IMAGE_ID") \
-        == "$NZGD_MAP_PREVIOUS_IMAGE_ID" ]]
-}
-
-# Wait until the previous release serves again.
-install_previous_up() {
-    data_image=$NZGD_MAP_PREVIOUS_IMAGE_ID
-    if [[ $NZGD_MAP_PREVIOUS_BASE == "$NZGD_MAP_BASE" ]]; then
-        data_serves "$NZGD_MAP_BASE/data/current" >/dev/null
-    else
-        # A release on another base reads no data/current and has no health
-        # address: its container, healthy on its image, is all it shows.
-        data_healthy
+    if [[ $("${data_docker[@]}" image inspect --format '{{.Id}}' "$NZGD_MAP_PREVIOUS_IMAGE_ID" 2>/dev/null) \
+        != "$NZGD_MAP_PREVIOUS_IMAGE_ID" ]]; then
+        echo "The image of release $NZGD_MAP_PREVIOUS_RELEASE_ID, $NZGD_MAP_PREVIOUS_IMAGE_ID, is not in the Docker of nzgd_map." >&2
+        return 1
     fi
 }
 
-# Put back what step 6 changed: the unit, and the data's links where this run
-# switched them. Only then start the previous release, check that it serves,
-# and remove the version's folder that this run made.
+# Name the data folder that this run made, where a failure keeps it.
+install_kept() {
+    [[ -z $data_made ]] || echo "$data_made is kept: the same command, given again, uses it." >&2
+}
+
+# 7. Put back what step 6 changed: the unit, and the data's links where this
+# run switched them. Only then start the previous release, check that it
+# serves again, and remove the version's folder that this run made.
 install_put_back() {
-    local back=1 journal=""
+    local back=1 up=0 journal=""
     # Stop first: with Restart=always, systemd starts the service again by
     # itself every 15 seconds, on whatever it finds.
     systemctl stop nzgd_map.service
+    if (( ! install_was_enabled )) && [[ -e $install_unit ]]; then
+        systemctl disable --quiet nzgd_map.service  # as it was before this run
+    fi
     if (( install_had_unit )); then
         install -o root -g root -m 644 -- "$install_release/previous-nzgd_map.service" \
             "$install_unit" || back=0
     elif [[ -e $install_unit ]]; then
-        systemctl disable --quiet nzgd_map.service
         rm -f -- "$install_unit" || back=0
     fi
     if (( install_switched )); then
@@ -126,6 +129,7 @@ install_put_back() {
     if (( ! install_update )); then
         # Nothing ran before this run, and nothing runs now.
         (( ! back )) || data_discard
+        install_kept
         if (( install_interrupt )); then
             install_last="failed: interrupted; the service is stopped, as it was"
         else
@@ -133,10 +137,15 @@ install_put_back() {
         fi
         return
     fi
-    echo "Starting release $NZGD_MAP_PREVIOUS_RELEASE_ID again; this can take some minutes." >&2
-    if (( back )) \
-        && { systemctl reset-failed nzgd_map.service; systemctl start nzgd_map.service; } \
-        && install_previous_up; then
+    # Where a file could not be put back, the previous release is not started:
+    # it would start on what this run left.
+    if (( back )); then
+        echo "Starting release $NZGD_MAP_PREVIOUS_RELEASE_ID again; this can take some minutes." >&2
+        data_image=$NZGD_MAP_PREVIOUS_IMAGE_ID
+        { systemctl reset-failed nzgd_map.service; systemctl start nzgd_map.service; } \
+            && data_previous_up "$NZGD_MAP_PREVIOUS_BASE" && up=1
+    fi
+    if (( up )); then
         data_discard
         if (( install_interrupt )); then
             install_last="failed: interrupted; release $NZGD_MAP_PREVIOUS_RELEASE_ID serves again"
@@ -144,8 +153,12 @@ install_put_back() {
             install_last="failed: release $NZGD_MAP_RELEASE_ID did not come up; release $NZGD_MAP_PREVIOUS_RELEASE_ID serves again"
         fi
     else
-        # Now of the return, which failed too. Nothing is removed.
-        install_journal "$(journalctl -u nzgd_map.service -n 40 --no-pager 2>&1)"
+        # The journal of the return, which failed too; where nothing was
+        # started, the one above is all there is to see. Nothing is removed.
+        if (( back )) || [[ -z $journal ]]; then
+            install_journal "$(journalctl -u nzgd_map.service -n 40 --no-pager 2>&1)"
+        fi
+        install_kept
         if (( install_interrupt )); then
             install_last="failed: interrupted, and release $NZGD_MAP_PREVIOUS_RELEASE_ID did not come up: look at nzgd_map.service"
         else
@@ -221,7 +234,7 @@ while IFS= read -r install_line || [[ -n $install_line ]]; do
         install_listed[${BASH_REMATCH[2]}]=1
     fi
 done <"$install_stage/SHA256SUMS"
-for install_name in image.tar.gz "${install_executable[@]}" "${install_readable[@]}"; do
+for install_name in "${install_executable[@]}" "${install_readable[@]}"; do
     [[ $install_name == SHA256SUMS || -n ${install_listed[$install_name]:-} ]] \
         || fail_because "SHA256SUMS has no line for $install_name."
 done
@@ -236,6 +249,9 @@ source "$install_stage/deployment.env"
     && ${NZGD_MAP_PREVIOUS_BASE:-} =~ ^/[A-Za-z0-9._/+-]+$ \
     && ${NZGD_MAP_STATIONS_NAME:-} =~ ^[A-Za-z0-9._+-]+$ ]] \
     || fail_because "deployment.env does not hold the settings of a release that make-release-files.sh writes."
+# A wrong deployment.env must not write to the old drive, or anywhere else.
+[[ $NZGD_MAP_BASE == /mnt/new_data/web_apps/nzgd_map ]] \
+    || fail_because "deployment.env gives NZGD_MAP_BASE=$NZGD_MAP_BASE; this installer installs only in /mnt/new_data/web_apps/nzgd_map."
 data_base=$NZGD_MAP_BASE
 data_image=$NZGD_MAP_IMAGE_ID
 source "$install_stage/data-lib.sh"
@@ -276,23 +292,18 @@ else
         install_had_unit=1
     fi
 fi
+if systemctl is-enabled --quiet nzgd_map.service; then
+    install_was_enabled=1
+fi
 
-# The data: the folder given, or what data/current names.
+# The data: the folder given (the folder of a version under data/ is used as
+# it is), or what data/current names, which is read once the lock is held.
 if [[ -n $install_data ]]; then
     install_source=$(realpath -e -- "$install_data" 2>/dev/null) && [[ -d $install_source ]] \
         || end_with "refused: $install_data does not hold curated.db, site_context.db and vs30_estimates.db"
-    install_inside=$(realpath -m -- "$NZGD_MAP_BASE/data")
-    [[ $install_source != "$install_inside" && $install_source != "$install_inside"/* ]] \
-        || fail_because "$install_source is inside the app's data folder already: leave out --data to serve what data/current names."
-    data_has_files "$install_source" \
-        || end_with "refused: $install_source does not hold curated.db, site_context.db and vs30_estimates.db"
-    install_version=$(data_version_of "$install_source") \
-        || fail_because "The build id of $install_source cannot be used as a folder name."
-    [[ ! -e $NZGD_MAP_BASE/data/$install_version && ! -L $NZGD_MAP_BASE/data/$install_version ]] \
-        || end_with "refused: a data folder named $install_version is already here"
-elif [[ -L $NZGD_MAP_BASE/data/current && -d $NZGD_MAP_BASE/data/current ]]; then
-    install_version=$(basename -- "$(realpath -e -- "$NZGD_MAP_BASE/data/current")")
-else
+    data_name "$install_source" || end_with "$data_refusal"
+    install_version=$data_version
+elif [[ ! -L $NZGD_MAP_BASE/data/current || ! -d $NZGD_MAP_BASE/data/current ]]; then
     end_with "refused: there is no data on this base yet: give --data FOLDER"
 fi
 
@@ -338,10 +349,24 @@ install -d -o root -g root -m 755 -- "$NZGD_MAP_BASE" "$NZGD_MAP_BASE/data" \
     "$NZGD_MAP_BASE/releases" "$install_release"
 install -d -o root -g nzgd_map -m 750 -- "$NZGD_MAP_BASE/runtime"
 data_lock || end_with "refused: another update of the data is running"
+# What data/current names, read under the lock: update-data may have changed
+# it while this script waited.
+install_current=""
+if [[ -L $NZGD_MAP_BASE/data/current && -d $NZGD_MAP_BASE/data/current ]]; then
+    install_current=$(basename -- "$(realpath -e -- "$NZGD_MAP_BASE/data/current")")
+fi
+if [[ -z $install_data ]]; then
+    [[ -n $install_current ]] || end_with "refused: there is no data on this base yet: give --data FOLDER"
+    install_version=$install_current
+elif [[ $install_version == "$install_current" ]]; then
+    echo "data/current names $install_version already: it is used as it is, and no link is switched."
+else
+    install_switch=1
+fi
 
 # ------------------------------------------------------------------------
 # 4. The release's files, the unit that runs now, the secret, the station file.
-echo "Installing the files of release $NZGD_MAP_RELEASE_ID in $install_release."
+echo "Installing the files of release $NZGD_MAP_RELEASE_ID, the image's archive among them, in $install_release."
 install -o root -g root -m 755 -t "$install_release" -- "${install_executable[@]/#/$install_stage/}"
 install -o root -g root -m 644 -t "$install_release" -- "${install_readable[@]/#/$install_stage/}"
 # The rollback puts this unit back. A second run of this release compares it
@@ -407,12 +432,13 @@ fi
 [[ $("${data_docker[@]}" image inspect --format '{{.Id}}' "$NZGD_MAP_IMAGE_ID") == "$NZGD_MAP_IMAGE_ID" ]] \
     || fail_because "The image $NZGD_MAP_IMAGE_ID is not in the Docker of nzgd_map: image.tar.gz holds another."
 
-if [[ -n $install_data ]]; then
+if (( install_switch )); then
+    # A version that is here already is used as it is, where it holds the same data.
     data_place "$install_source" "$install_version" || end_with "$data_refusal"
 fi
 if ! data_check "$install_version"; then
-    if [[ -z $install_data \
-        && $data_refusal != "refused: the app's check of $install_version could not be run" ]]; then
+    if (( ! install_switch )) \
+        && [[ $data_refusal != "refused: the app's check of $install_version could not be run" ]]; then
         echo "Release $NZGD_MAP_RELEASE_ID cannot read the data that data/current names: give it data that it reads with --data FOLDER." >&2
     fi
     end_with "$data_refusal"
@@ -442,7 +468,15 @@ systemd-analyze verify "$install_release/nzgd_map.service"
 
 # ------------------------------------------------------------------------
 # 6. From here the service is touched. Any failure puts back the unit and the
-# links as they are now, and starts the previous release again.
+# links as they are now, and starts the previous release again (step 7).
+# First, what data/current names now: rollback-public.sh --with-data goes back
+# to it (previous-data in the release's folder; none where nothing was served).
+if [[ -n $install_current ]]; then
+    printf '%s\n' "$install_current" >"$install_release/.previous-data.new"
+    mv -T -- "$install_release/.previous-data.new" "$install_release/previous-data"
+else
+    rm -f -- "$install_release/previous-data"
+fi
 install_before_current=$(readlink -- "$NZGD_MAP_BASE/data/current") || install_before_current=""
 install_before_previous=$(readlink -- "$NZGD_MAP_BASE/data/previous") || install_before_previous=""
 install_phase=touched
@@ -450,7 +484,7 @@ if (( install_update )); then
     echo "Stopping release $NZGD_MAP_PREVIOUS_RELEASE_ID; the site is down until release $NZGD_MAP_RELEASE_ID is up."
     systemctl stop nzgd_map.service
 fi
-if [[ -n $install_data ]]; then
+if (( install_switch )); then
     install_switched=1
     data_switch "$install_version"
 fi
@@ -463,7 +497,11 @@ systemctl start nzgd_map.service
 install_build=$(data_serves "$NZGD_MAP_BASE/data/current")
 
 # ------------------------------------------------------------------------
-# 7. It serves: from here on nothing is put back, or removed.
+# 7. The putting back, on any failure in step 6, is install_put_back above:
+# the EXIT trap runs it.
+
+# ------------------------------------------------------------------------
+# 8. It serves: from here on nothing is put back, or removed.
 trap '' INT TERM HUP PIPE
 set +e
 install_phase=done
@@ -471,8 +509,7 @@ data_made=""
 install_last="done: release $NZGD_MAP_RELEASE_ID serves $install_version (build $install_build)"
 
 # The app's update-data command is now this release's.
-ln -sfn -- "releases/$NZGD_MAP_RELEASE_ID/update-data.sh" "$NZGD_MAP_BASE/.update-data.new" \
-    && mv -T -- "$NZGD_MAP_BASE/.update-data.new" "$NZGD_MAP_BASE/update-data" \
+data_link_update "$NZGD_MAP_RELEASE_ID" \
     || echo "$NZGD_MAP_BASE/update-data could not be made a link to this release's update-data.sh." >&2
 
 install_unused=()
@@ -486,18 +523,5 @@ if (( ${#install_unused[@]} )); then
     printf '%s\n' "${install_unused[@]}"
 fi
 
-install_data_dir=$(realpath -e -- "$NZGD_MAP_BASE/data")
-install_now=$(realpath -e -- "$NZGD_MAP_BASE/data/current")
-install_then=$(realpath -e -- "$NZGD_MAP_BASE/data/previous" 2>/dev/null) || install_then=""
-install_older=()
-for install_folder in "$install_data_dir"/*/; do
-    install_folder=${install_folder%/}
-    [[ -d $install_folder && ! -L $install_folder ]] || continue
-    [[ $install_folder != "$install_now" && $install_folder != "$install_then" ]] || continue
-    install_older+=("$install_folder")
-done
-if (( ${#install_older[@]} )); then
-    echo "These older folders are no longer used and may be removed by hand:"
-    printf '%s\n' "${install_older[@]}"
-fi
+data_list_unused "$install_release"
 exit 0

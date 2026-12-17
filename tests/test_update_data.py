@@ -206,6 +206,16 @@ def test_the_good_path(site: Site):
     assert snapshot(site.source) == before
 
 
+def test_the_older_folders_leave_out_what_a_rollback_goes_back_to(site: Site):
+    # The release that runs was installed while ANCIENT served: its rollback
+    # with --with-data goes back to ANCIENT, which must stay.
+    make_version(site.data / ANCIENT, ANCIENT_BUILD)
+    (site.release / "previous-data").write_text(ANCIENT + "\n")
+    run = site.run(str(site.source))
+    assert run.last == DONE
+    assert run.lines[-3:-1] == [OLDER, str(site.data / EARLIER)]
+
+
 def test_a_bot_version_keeps_its_name(site: Site):
     run = site.run(str(site.source))
     assert run.last == DONE
@@ -379,12 +389,42 @@ def test_a_folder_without_the_three_files_is_refused(site: Site, missing: str):
     assert_nothing_changed(site, run)
 
 
-@pytest.mark.parametrize("inside", ["data/" + OLD, "data/current", "data"])
+@pytest.mark.parametrize("inside", ["data", "data/.incoming.Ab3dEf9h", "data/x/y"])
 def test_a_folder_inside_the_data_folder_is_refused(site: Site, inside: str):
+    # Only a version's own folder, directly under data/, may be given.
+    if inside != "data":
+        make_version(site.base / inside, NEW_BUILD)
     run = site.run(str(site.base / inside))
     resolved = (site.base / inside).resolve()
     assert run.last == f"refused: {resolved} is already inside the app's data folder"
+    assert run.restarts() == 0 and not site.state()["checked"]
+    assert site.links() == {"current": OLD, "previous": EARLIER}
+
+
+@pytest.mark.parametrize("given", ["a copy elsewhere", "data/" + OLD, "data/current"])
+def test_the_data_that_is_served_is_refused(site: Site, given: str):
+    if given == "a copy elsewhere":
+        folder = make_version(site.folder / "upload" / OLD, OLD_BUILD)
+    else:
+        folder = site.base / given
+    run = site.run(str(folder))
+    assert run.last == f"refused: the site serves {OLD} already"
     assert_nothing_changed(site, run)
+    assert not site.state()["checked"]
+
+
+def test_a_version_folder_under_data_is_used_as_it_is(site: Site):
+    site.record("cp")
+    site.record("cmp")
+    run = site.run(str(site.data / EARLIER))
+    assert run.last == (
+        f"done: the site serves {EARLIER} (build {EARLIER_BUILD}); before it served {OLD}"
+    )
+    assert site.links() == {"current": EARLIER, "previous": OLD}
+    # Nothing was copied, nor compared (cmp compares the units, as always).
+    assert not run.calls("cp")
+    assert not any(call[-1].endswith(".db") for call in run.calls("cmp"))
+    assert site.state()["checked"] == [str(site.data / EARLIER)]
 
 
 @pytest.mark.parametrize(
@@ -405,16 +445,52 @@ def test_a_build_id_that_cannot_name_a_folder_is_refused(site: Site, build_id: s
     assert_nothing_changed(site, run)
 
 
+OTHER_DATA = (
+    f"refused: a data folder named {NEW} is already here, with other data in it"
+)
+
+
 def test_a_version_that_is_here_is_refused(site: Site):
     (site.data / NEW).mkdir()
     (site.data / NEW / "kept.txt").write_text("this folder is never written over")
     run = site.run(str(site.source))
-    assert run.last == f"refused: a data folder named {NEW} is already here"
+    assert run.last == OTHER_DATA
     assert run.returncode != 0
     assert [path.name for path in (site.data / NEW).iterdir()] == ["kept.txt"]
     assert site.links() == {"current": OLD, "previous": EARLIER}
     assert not site.state()["checked"]
     assert site.leftovers() == []
+
+
+def test_a_copy_that_is_here_and_equal_is_used_as_it_is(site: Site):
+    shutil.copytree(site.source, site.data / NEW)
+    before = snapshot(site.data / NEW)
+    site.record("cp")
+    # The first time the site does not come up: the folder is not this run's,
+    # so it is not removed; the second time it serves.
+    run = site.run(str(site.source), start_faults=["fail"])
+    assert run.last == PUT_BACK
+    assert snapshot(site.data / NEW) == before
+    run = site.run(str(site.source))
+    assert run.last == DONE
+    assert f"data/{NEW} holds the same data, and is used as it is." in run.lines
+    assert not run.calls("cp")
+    assert snapshot(site.data / NEW) == before
+    assert site.links() == {"current": NEW, "previous": OLD}
+
+
+def test_a_copy_that_is_here_with_other_data_is_refused(site: Site):
+    shutil.copytree(site.source, site.data / NEW)
+    changed = site.data / NEW / "site_context.db"
+    data = bytearray(changed.read_bytes())
+    data[-1] ^= 1  # one byte
+    changed.write_bytes(bytes(data))
+    before = snapshot(site.data / NEW)
+    run = site.run(str(site.source))
+    assert run.last == OTHER_DATA
+    assert snapshot(site.data / NEW) == before
+    assert site.links() == {"current": OLD, "previous": EARLIER}
+    assert run.restarts() == 0 and not site.state()["checked"]
 
 
 # ---------------------------------------------------------- copy and sums
