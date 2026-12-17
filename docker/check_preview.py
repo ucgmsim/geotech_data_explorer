@@ -5,9 +5,10 @@ Usage: python3 check_preview.py ORIGIN --data FOLDER [--app-only]
 ORIGIN is the local address of the preview, for example http://127.0.0.1:8058.
 FOLDER is the folder of the three databases that the preview reads. The checks
 work out from that folder what the pages must say (how many tests of each kind
-the map shows, which records to open, how many rows a download has), so they
-serve every build of the data and not one in particular. Data without a
-velocity profile or a dilatometer test is checked without them.
+the map shows, which records to open, which test must have a caution, how many
+rows a download has), so they serve every build of the data and not one in
+particular. Data without a velocity profile or a dilatometer test is checked
+without them, and data without an unmatched test without a caution.
 
 With --app-only the checks leave out what needs the proxy or the production
 settings: that the map's answer is compressed (the proxy does it), the
@@ -73,6 +74,16 @@ DILATOMETER_READINGS_HEADER = (
     "c_kpa,p0_kpa,p1_kpa,p2_kpa"
 )
 
+# The names of the map's layers of velocity profiles and dilatometer tests.
+LAYER_NAMES = {
+    "velocity_profile": "Velocity profiles",
+    "dilatometer": "Dilatometer tests",
+}
+
+# Plotly writes these characters of a figure's data as JSON escapes, so that
+# the data cannot end the page's script; the checks read them back.
+FIGURE_ESCAPES = {"\\u002f": "/", "\\u003c": "<", "\\u003e": ">", "\\u0026": "&"}
+
 PROXIED_HEADERS = {f"X-Preview-Proxied-Header-{i}": "x" * 1000 for i in range(6)}
 
 
@@ -100,6 +111,9 @@ class Expected:
     dilatometer: tuple[int, int] | None  # nzgd_id and dilatometer_id
     velocity_readings: int  # 0 where velocity_profile is None
     dilatometer_readings: int  # 0 where dilatometer is None
+    # The first test that may belong to another investigation, on a record that
+    # is not merged: its kind, nzgd_id and id; None where there is none.
+    unmatched: tuple[str, int, int] | None
 
 
 # The soundings and boreholes of the map: every sounding, and every borehole
@@ -114,6 +128,22 @@ _TESTS_SQL = """
     FROM borehole b JOIN record r ON r.record_id = b.record_id
     WHERE r.source = 'nzgd'
       AND EXISTS (SELECT 1 FROM spt_test s WHERE s.borehole_id = b.borehole_id)
+"""
+
+# The first velocity profile or dilatometer test that is unmatched (it may
+# belong to another investigation), on a record that is not merged.
+_UNMATCHED_SQL = """
+    SELECT 'velocity_profile' AS kind, CAST(r.source_record_id AS INTEGER),
+        t.velocity_profile_id AS id
+    FROM velocity_profile t JOIN record r ON r.record_id = t.record_id
+    WHERE r.source = 'nzgd' AND r.merged_into_record_id IS NULL
+      AND t.sounding_match = 'unmatched'
+    UNION ALL
+    SELECT 'dilatometer', CAST(r.source_record_id AS INTEGER), t.dilatometer_id
+    FROM dilatometer t JOIN record r ON r.record_id = t.record_id
+    WHERE r.source = 'nzgd' AND r.merged_into_record_id IS NULL
+      AND t.sounding_match = 'unmatched'
+    ORDER BY id LIMIT 1
 """
 
 # A test has a Vs30 where its `direct` estimate or the chosen Boore method's
@@ -152,14 +182,16 @@ def _first_test(
     conn: sqlite3.Connection, table: str, column: str, rows_table: str
 ) -> tuple[int, int] | None:
     """Give (nzgd_id, id) of the test of ``table`` with the smallest id that
-    has rows in ``rows_table`` (a download has something to count) and is on a
-    record that is not merged into another (a merged record's page redirects).
-    Give None if there is no such test.
+    has rows in ``rows_table`` (a download has something to count), is on a
+    record that is not merged into another (a merged record's page redirects)
+    and has a place on the map (the map's link to it is checked). Give None if
+    there is no such test.
     """
     sql = f"""
         SELECT CAST(r.source_record_id AS INTEGER), t.{column}
         FROM {table} t JOIN record r ON r.record_id = t.record_id
         WHERE r.source = 'nzgd' AND r.merged_into_record_id IS NULL
+          AND r.latitude BETWEEN -90 AND 90 AND r.longitude BETWEEN -180 AND 180
           AND EXISTS (SELECT 1 FROM {rows_table} x WHERE x.{column} = t.{column})
         ORDER BY t.{column} LIMIT 1
     """
@@ -231,6 +263,7 @@ def expected(folder: Path) -> Expected:
             dilatometer_readings=count(
                 "dilatometer_reading", "dilatometer_id", dilatometer
             ),
+            unmatched=conn.execute(_UNMATCHED_SQL).fetchone(),
         )
     finally:
         conn.close()
@@ -335,6 +368,21 @@ def _others_shown(text: str) -> tuple[int, int] | None:
     return (int(found[1]), int(found[2])) if found else None
 
 
+def _figure_text(text: str) -> str:
+    """Give ``text`` with Plotly's JSON escapes turned back into characters."""
+    for escape, character in FIGURE_ESCAPES.items():
+        text = text.replace(escape, character)
+    return text
+
+
+def _section(text: str, anchor: str) -> str:
+    """Give the section of a test on a record page: from its anchor to the end
+    of its section element."""
+    start = text.index(f'id="{anchor}"')
+    end = text.find("</section>", start)
+    return text[start:] if end == -1 else text[start:end]
+
+
 def check_health(preview: Preview, want: Expected) -> None:
     """/nzgd/health answers the build id of the data."""
     answer = json.loads(preview.text("/nzgd/health"))
@@ -396,8 +444,25 @@ def check_map_counts(preview: Preview, want: Expected) -> None:
     )
 
 
+def check_map_layers(preview: Preview, want: Expected) -> None:
+    """The map has a layer of each kind of the other tests, with a link to the first of each."""
+    text = _figure_text(preview.text("/nzgd/"))
+    for kind, count, test in (
+        ("velocity_profile", want.velocity_profiles, want.velocity_profile),
+        ("dilatometer", want.dilatometers, want.dilatometer),
+    ):
+        name = LAYER_NAMES[kind]
+        _require(
+            count == 0 or f'"name":"{name}"' in text, f"the map has no layer {name}"
+        )
+        if test is not None:
+            nzgd_id, test_id = test
+            link = f"/record/{nzgd_id}#{kind}-{test_id}"
+            _require(link in text, f"the map has no link {link}")
+
+
 def check_record_pages(preview: Preview, want: Expected) -> None:
-    """The record page of a test of each kind opens at its section; unknown ones do not."""
+    """The record page of a test of each kind has its section and its plot; unknown ones do not."""
     for kind, test in (
         ("cpt", want.sounding),
         ("borehole", want.borehole),
@@ -408,10 +473,26 @@ def check_record_pages(preview: Preview, want: Expected) -> None:
             continue
         nzgd_id, test_id = test
         text = preview.text(f"/nzgd/record/{nzgd_id}")
-        anchor = f'id="{kind}-{test_id}"'
-        _require(anchor in text, f"the page of record {nzgd_id} has no {anchor}")
+        for element in (f'id="{kind}-{test_id}"', f'id="{kind}-{test_id}-plot"'):
+            _require(element in text, f"the page of record {nzgd_id} has no {element}")
     preview.fetch("/nzgd/record/999999999", status=404)
     preview.fetch("/nzgd/cpt/CPT_1", status=404)
+
+
+def check_caution(preview: Preview, want: Expected) -> None:
+    """The first test that may belong to another investigation is cautioned on its page."""
+    if want.unmatched is None:
+        return
+    kind, nzgd_id, test_id = want.unmatched
+    anchor = f"{kind}-{test_id}"
+    text = preview.text(f"/nzgd/record/{nzgd_id}")
+    _require(
+        f'id="{anchor}"' in text, f'the page of record {nzgd_id} has no id="{anchor}"'
+    )
+    _require(
+        'class="caution"' in _section(text, anchor),
+        f"the section {anchor} of record {nzgd_id} has no caution",
+    )
 
 
 def check_downloads(preview: Preview, want: Expected) -> None:
@@ -590,6 +671,8 @@ CHECKS: list[tuple[Check, bool]] = [
     (check_health, False),
     (check_map_counts, False),
     (check_record_pages, False),
+    (check_caution, False),
+    (check_map_layers, False),
     (check_downloads, False),
     (check_help_and_validation, False),
     (check_assets, False),

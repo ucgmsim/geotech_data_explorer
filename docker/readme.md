@@ -30,8 +30,11 @@ It:
 The checks: the health address answers with FOLDER's build id; the map counts
 the soundings and boreholes, the records, the velocity profiles and the
 dilatometer tests that FOLDER holds, for each choice; the pages of a sounding, a
-borehole, a velocity profile and a dilatometer test open at that test (the last
-two where FOLDER holds one); their downloads have their headers and every row;
+borehole, a velocity profile and a dilatometer test open at that test, with its
+plot (the last two where FOLDER holds one); the first test that may belong to
+another investigation has its caution; the map has a layer of velocity profiles
+and one of dilatometer tests, with a link to the first test of each, where
+FOLDER holds them; the downloads have their headers and every row;
 the help page lists the Vs30 methods, and a bad filter is named; the
 scripts and the stylesheet are served; GeoNet stations can be uploaded, shown
 and reset; the session cookie is kept to `/nzgd`; the map is compressed and has

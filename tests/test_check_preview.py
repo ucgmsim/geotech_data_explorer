@@ -15,7 +15,7 @@ from werkzeug.middleware.dispatcher import DispatcherMiddleware
 from werkzeug.serving import make_server
 from werkzeug.wrappers import Response
 
-from geotech_data_explorer import create_app
+from geotech_data_explorer import create_app, plotting, records, views
 
 SCRIPT = Path(__file__).resolve().parents[1] / "docker/check_preview.py"
 
@@ -82,6 +82,17 @@ def test_what_to_expect_of_the_made_up_data(data_dir: Path):
     assert found.dilatometer == (1007, 50000001)
     assert found.velocity_readings == 3
     assert found.dilatometer_readings == 2
+    assert found.unmatched == ("velocity_profile", 1007, 40000003)
+
+
+def test_the_first_unmatched_test_is_on_a_record_that_is_not_merged(data_dir: Path):
+    with sqlite3.connect(data_dir / "curated.db") as conn:
+        conn.execute(
+            "UPDATE record SET merged_into_record_id = 10000006 "
+            "WHERE record_id = 10000007"
+        )
+    conn.close()
+    assert check_preview.expected(data_dir).unmatched is None
 
 
 def _without_other_tests(folder: Path) -> None:
@@ -105,6 +116,7 @@ def test_what_to_expect_of_data_without_velocity_profiles_or_dilatometer_tests(
     assert (found.velocity_profiles, found.dilatometers) == (0, 0)
     assert (found.velocity_profile, found.dilatometer) == (None, None)
     assert (found.velocity_readings, found.dilatometer_readings) == (0, 0)
+    assert found.unmatched is None
     assert found.tests == 5 and found.sounding == (1001, 20000001)
 
 
@@ -128,6 +140,19 @@ def test_the_checks_pass_on_an_app_without_velocity_profiles_or_dilatometer_test
     output = capsys.readouterr()
     assert status == 0, output.err
     assert "All preview checks passed for build" in output.out
+
+
+def test_the_checks_pass_on_an_app_where_no_test_is_unmatched(
+    served_origin: str, data_dir: Path, capsys: pytest.CaptureFixture
+):
+    with sqlite3.connect(data_dir / "curated.db") as conn:
+        for table in ("velocity_profile", "dilatometer"):
+            conn.execute(f"UPDATE {table} SET sounding_match = 'matched'")
+    conn.close()
+    assert check_preview.expected(data_dir).unmatched is None
+    status = check_preview.main([served_origin, "--data", str(data_dir), "--app-only"])
+    output = capsys.readouterr()
+    assert status == 0, output.err
 
 
 def test_data_of_another_build_fails_the_first_check(
@@ -237,6 +262,102 @@ def test_a_missing_section_fails_with_a_sentence(
     conn.close()
     assert _failure(served_origin, other, capsys) == (
         f'FAIL the page of record 1002 has no id="{table}-{test_id}"'
+    )
+
+
+@pytest.mark.parametrize("kind", ["dilatometer", "velocity_profile"])
+def test_a_map_without_a_layer_fails_with_a_sentence(
+    served_origin: str,
+    data_dir: Path,
+    capsys: pytest.CaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+):
+    # The app gives the layer of this kind another name.
+    layers = [
+        (layer_kind, "Another layer" if layer_kind == kind else name, colour, size)
+        for layer_kind, name, colour, size in plotting.OTHER_LAYERS
+    ]
+    monkeypatch.setattr(plotting, "OTHER_LAYERS", layers)
+    name = {"velocity_profile": "Velocity profiles", "dilatometer": "Dilatometer tests"}
+    assert _failure(served_origin, data_dir, capsys) == (
+        f"FAIL the map has no layer {name[kind]}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("kind", "link"),
+    [
+        ("velocity_profile", "/record/1001#velocity_profile-40000001"),
+        ("dilatometer", "/record/1007#dilatometer-50000001"),
+    ],
+)
+def test_a_map_without_the_link_of_a_test_fails_with_a_sentence(
+    served_origin: str,
+    data_dir: Path,
+    capsys: pytest.CaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    link: str,
+):
+    # The app's markers of this kind open the record page at no section.
+    urls = views._test_urls
+    monkeypatch.setattr(
+        views,
+        "_test_urls",
+        lambda tests: [url.replace(f"#{kind}-", "#elsewhere-") for url in urls(tests)],
+    )
+    assert _failure(served_origin, data_dir, capsys) == (
+        f"FAIL the map has no link {link}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("kind", "nzgd_id", "test_id"),
+    [
+        ("cpt", 1001, 20000001),
+        ("borehole", 1002, 30000001),
+        ("velocity_profile", 1001, 40000001),
+        ("dilatometer", 1007, 50000001),
+    ],
+)
+def test_a_record_page_without_a_plot_fails_with_a_sentence(
+    served_origin: str,
+    data_dir: Path,
+    capsys: pytest.CaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    nzgd_id: int,
+    test_id: int,
+):
+    # The app gives the plots of this kind another id.
+    plot_html = records._plot_html
+    monkeypatch.setattr(
+        records,
+        "_plot_html",
+        lambda figure, div_id: plot_html(
+            figure, div_id.replace(f"{kind}-", "other-", 1)
+        ),
+    )
+    assert _failure(served_origin, data_dir, capsys) == (
+        f'FAIL the page of record {nzgd_id} has no id="{kind}-{test_id}-plot"'
+    )
+
+
+def test_an_unmatched_test_without_its_caution_fails_with_a_sentence(
+    served_origin: str, tmp_path: Path, capsys: pytest.CaptureFixture
+):
+    # The folder says that profile 40000002 is unmatched; the app's page has
+    # no caution for it.
+    other = make_data_dir(tmp_path / "other")
+    with sqlite3.connect(other / "curated.db") as conn:
+        conn.execute(
+            "UPDATE velocity_profile SET sounding_match = 'unmatched' "
+            "WHERE velocity_profile_id = 40000002"
+        )
+    conn.close()
+    assert _failure(served_origin, other, capsys) == (
+        "FAIL the section velocity_profile-40000002 of record 1007 has no caution"
     )
 
 

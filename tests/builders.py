@@ -803,7 +803,8 @@ def give_cautions_of_improved_ground(folder: Path) -> None:
     with sqlite3.connect(folder / "curated.db") as conn:
         for record_id, profile_id in ((10000002, 40000001), (10000006, 40000003)):
             conn.execute(
-                "UPDATE velocity_profile SET record_id = ? WHERE velocity_profile_id = ?",
+                "UPDATE velocity_profile SET record_id = ? "
+                "WHERE velocity_profile_id = ?",
                 (record_id, profile_id),
             )
         conn.execute(
