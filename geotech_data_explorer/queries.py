@@ -457,6 +457,95 @@ def soil_layers(conn: sqlite3.Connection, borehole_id: int) -> pd.DataFrame:
     return layers
 
 
+def vs30_input(conn: sqlite3.Connection, test_kind: str, test_id: int) -> dict | None:
+    """Give what the Vs30 estimates of a test took, or None if there are none.
+
+    Parameters
+    ----------
+    conn : sqlite3.Connection
+        A connection from ``data.open_data``.
+    test_kind : str
+        ``"cpt"`` or ``"borehole"``.
+    test_id : int
+        The ``cpt_id`` or ``borehole_id`` of the test.
+
+    Returns
+    -------
+    dict or None
+        Every column of ``vs30_input``, with a missing value as None; the
+        columns that belong to the other kind of test are None. None where
+        the test has no row.
+    """
+    cursor = conn.execute(
+        "SELECT * FROM vs30.vs30_input WHERE test_kind = ? AND test_id = ?",
+        (test_kind, test_id),
+    )
+    row = cursor.fetchone()
+    if row is None:
+        return None
+    return dict(zip([column[0] for column in cursor.description], row))
+
+
+def vs30_estimates(
+    conn: sqlite3.Connection,
+    test_kind: str,
+    test_id: int,
+    foster_2019_vs30: float | None,
+) -> pd.DataFrame:
+    """Give every Vs30 estimate of a test, with its outcome and its reason.
+
+    Parameters
+    ----------
+    conn : sqlite3.Connection
+        A connection from ``data.open_data``.
+    test_kind : str
+        ``"cpt"`` or ``"borehole"``.
+    test_id : int
+        The ``cpt_id`` or ``borehole_id`` of the test.
+    foster_2019_vs30 : float or None
+        The Vs30 of the Foster (2019) model at the record, for the log
+        residual; None where the record has no value.
+
+    Returns
+    -------
+    pd.DataFrame
+        A row for every correlation and method, in the order of the table
+        ``vs30_method`` (correlation, then method). The columns are
+        ``vs_method``, ``vs30_method``, ``outcome``, ``reason``,
+        ``vs30_m_per_s``, ``ln_stddev``, ``log_residual`` (the natural log of
+        the estimate minus that of Foster's, empty where either is not above
+        0), ``profile_top_m``, ``profile_depth_m``, ``largest_gap_m`` and
+        ``readings_used``.
+    """
+    found = pd.read_sql_query(
+        """
+        SELECT e.vs_method, e.vs30_method, e.outcome, e.reason, e.vs30_m_per_s,
+            e.ln_stddev, e.profile_top_m, e.profile_depth_m, e.largest_gap_m,
+            e.readings_used
+        FROM vs30.vs30_estimate e
+        JOIN vs30.vs30_method a ON a.method = e.vs_method
+        JOIN vs30.vs30_method b ON b.method = e.vs30_method
+        WHERE e.test_kind = ? AND e.test_id = ?
+        ORDER BY a.rowid, b.rowid
+        """,
+        conn,
+        params=(test_kind, test_id),
+    )
+    for name in (
+        "vs30_m_per_s",
+        "ln_stddev",
+        "profile_top_m",
+        "profile_depth_m",
+        "largest_gap_m",
+    ):
+        found[name] = pd.to_numeric(found[name], errors="coerce")
+    vs30 = found["vs30_m_per_s"]
+    foster = np.nan if foster_2019_vs30 is None else float(foster_2019_vs30)
+    usable = (vs30 > 0) & (foster > 0)
+    found["log_residual"] = np.log(vs30.where(usable)) - np.log(foster)
+    return found
+
+
 def place_names(conn: sqlite3.Connection) -> dict[str, list[str]]:
     """Give the distinct place names of each level, sorted, without empties.
 

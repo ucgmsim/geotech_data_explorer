@@ -37,4 +37,7 @@
     {% else %}
     <p>No soil layers are stored for this borehole.</p>
     {% endif %}
+    {% with vs30 = parts.vs30, kind = "borehole" %}
+    {% include "views/_vs30.html" %}
+    {% endwith %}
 </section>

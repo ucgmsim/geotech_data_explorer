@@ -1,0 +1,36 @@
+<h3>Vs30 estimates</h3>
+{% if vs30.input %}
+{% set taken = vs30.input %}
+<h4>What the estimates took</h4>
+<div class="table-scroll">
+<table>
+    <tr><th>Groundwater depth (m)</th><td>{{ taken.water_depth_m | number }}</td><th>Where it came from</th><td>{{ taken.water_depth_origin }}</td></tr>
+    {% if kind == "sounding" %}
+    <tr><th>Net area ratio</th><td>{{ taken.net_area_ratio | number }}</td><th>Where it came from</th><td>{{ taken.net_area_ratio_origin or 'Not available' }}</td></tr>
+    <tr><th>Readings used</th><td>{{ taken.readings_used }}</td><th>Readings left out</th><td>{{ taken.readings_left_out }}</td></tr>
+    <tr><th>Readings above the pre-drill depth</th><td>{{ taken.readings_above_predrill | number(0) }}</td><th>Readings without pore pressure</th><td>{{ taken.readings_without_pore_pressure | number(0) }}</td></tr>
+    {% else %}
+    <tr><th>Energy ratio (%)</th><td>{{ taken.hammer_energy_ratio_percent | number }}</td><th>Where it came from</th><td>{{ taken.hammer_energy_ratio_origin or 'Not available' }}</td></tr>
+    <tr><th>Borehole diameter (mm)</th><td>{{ taken.borehole_diameter_mm | number }}</td><th>Where it came from</th><td>{{ taken.borehole_diameter_origin or 'Not available' }}</td></tr>
+    <tr><th>Tests used</th><td>{{ taken.readings_used }}</td><th>Tests left out</th><td>{{ taken.readings_left_out }}</td></tr>
+    <tr><th>Tests refused</th><td>{{ taken.tests_refused | number(0) }}</td><td></td><td></td></tr>
+    {% endif %}
+</table>
+</div>
+<h4>Estimates</h4>
+<p>The rows with an estimate come first within each correlation; a row without one is grey and gives its outcome and reason in the place of the value.</p>
+<div class="table-scroll">
+<table>
+    <tr><th>Correlation</th><th>Vs30 method</th><th>Vs30 (m/s)</th><th>Standard deviation (ln)</th><th>Log residual with Foster (2019)</th><th>Profile from (m)</th><th>Profile to (m)</th><th>Largest gap (m)</th></tr>
+    {% for e in vs30.estimates %}
+    {% if e.outcome == "estimated" %}
+    <tr><td>{{ e.vs_method }}</td><td>{{ e.vs30_method }}</td><td>{{ e.vs30_m_per_s | number }}</td><td>{{ e.ln_stddev | number }}</td><td>{{ e.log_residual | number }}</td><td>{{ e.profile_top_m | number }}</td><td>{{ e.profile_depth_m | number }}</td><td>{{ e.largest_gap_m | number }}</td></tr>
+    {% else %}
+    <tr class="no-estimate"><td>{{ e.vs_method }}</td><td>{{ e.vs30_method }}</td><td colspan="6">{{ e.outcome }}{% if e.reason %}: {{ e.reason }}{% endif %}</td></tr>
+    {% endif %}
+    {% endfor %}
+</table>
+</div>
+{% else %}
+<p>No Vs30 estimate was attempted for this {{ kind }}.</p>
+{% endif %}

@@ -165,3 +165,29 @@ def test_a_borehole_without_tests_or_without_layers_says_so(client: FlaskClient)
     text = client.get("/record/1006").get_data(as_text=True)
     assert "No soil layers are stored for this borehole." in text
     assert "BH_1006 &lt;b&gt;.pdf" in text
+
+
+def test_the_estimates_of_a_sounding_are_listed(client: FlaskClient):
+    text = client.get("/record/1001").get_data(as_text=True)
+    for shown in (
+        "Vs30 estimates",
+        "measured or stated",
+        "andrus_2007_pleistocene",
+        "mcgann_2015",
+        "200.00",
+        "210.00",
+        "300.00",
+        "the profile does not reach 30 m",
+        "the profile reaches 30 m",
+    ):
+        assert shown in text, shown
+
+
+def test_a_test_without_any_estimate_gives_its_reasons(client: FlaskClient):
+    text = client.get("/record/1006").get_data(as_text=True)
+    assert "fewer than 2 usable readings" in text
+
+
+def test_a_borehole_that_was_not_estimated_says_so(client: FlaskClient):
+    text = client.get("/record/1004").get_data(as_text=True)
+    assert "No Vs30 estimate was attempted for this borehole." in text

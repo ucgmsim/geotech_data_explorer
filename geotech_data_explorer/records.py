@@ -1,5 +1,7 @@
 """The page of one NZGD record."""
 
+import sqlite3
+
 import flask
 import numpy as np
 import pandas as pd
@@ -19,6 +21,25 @@ def format_number(value: object, precision: int = 2) -> str:
     except (TypeError, ValueError):
         return "Not available"
     return f"{number:.{precision}f}" if np.isfinite(number) else "Not available"
+
+
+def _vs30_part(
+    conn: sqlite3.Connection, test_kind: str, test_id: int, foster: float | None
+) -> dict:
+    """Give what the Vs30 part of a test's section shows.
+
+    The rows of each correlation come with the estimated ones first, so that
+    they are easy to find among the rows that have no value.
+    """
+    estimates = queries.vs30_estimates(conn, test_kind, test_id, foster)
+    first_seen = list(dict.fromkeys(estimates["vs_method"]))
+    estimates["_correlation"] = estimates["vs_method"].map(first_seen.index)
+    estimates["_without_value"] = estimates["outcome"] != "estimated"
+    estimates = estimates.sort_values(["_correlation", "_without_value"], kind="stable")
+    return {
+        "input": queries.vs30_input(conn, test_kind, test_id),
+        "estimates": estimates.to_dict("records"),
+    }
 
 
 @bp.route("/record/<id:nzgd_id>")
@@ -53,6 +74,11 @@ def record_page(nzgd_id: int):
             )
             for cpt_id in map(int, soundings["cpt_id"])
         }
+        foster = record["foster_2019_vs30"]
+        sounding_vs30 = {
+            cpt_id: _vs30_part(conn, "cpt", cpt_id, foster)
+            for cpt_id in map(int, soundings["cpt_id"])
+        }
         boreholes = queries.boreholes(conn, record["record_id"])
         borehole_parts = {}
         for borehole_id in map(int, boreholes["borehole_id"]):
@@ -60,6 +86,7 @@ def record_page(nzgd_id: int):
             borehole_parts[borehole_id] = {
                 "tests": tests.to_dict("records"),
                 "layers": queries.soil_layers(conn, borehole_id).to_dict("records"),
+                "vs30": _vs30_part(conn, "borehole", borehole_id, foster),
                 "plot": plotting.spt_figure(tests).to_html(
                     full_html=False,
                     include_plotlyjs=False,
@@ -72,6 +99,7 @@ def record_page(nzgd_id: int):
         record=record,
         soundings=soundings.to_dict("records"),
         plots=plots,
+        sounding_vs30=sounding_vs30,
         boreholes=boreholes.to_dict("records"),
         borehole_parts=borehole_parts,
     )

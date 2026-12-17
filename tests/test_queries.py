@@ -196,3 +196,34 @@ def test_the_soil_layers_of_a_borehole(conn: sqlite3.Connection):
     assert found["soil_types"].tolist() == ["sand + silt", "gravel"]
     assert found["thickness_m"].tolist()[0] == 2.0
     assert pd.isna(found["thickness_m"].tolist()[1])
+
+
+def test_what_the_estimates_of_a_test_took(conn: sqlite3.Connection):
+    assert (
+        queries.vs30_input(conn, "cpt", 20000001)["water_depth_origin"]
+        == "measured or stated"
+    )
+    assert queries.vs30_input(conn, "borehole", 30000002) is None
+
+
+def test_every_estimate_of_a_test(conn: sqlite3.Connection):
+    found = queries.vs30_estimates(conn, "cpt", 20000001, 250.0)
+    assert len(found) == 6
+    row = found[
+        (found["vs_method"] == "andrus_2007_pleistocene")
+        & (found["vs30_method"] == "boore_2004")
+    ].iloc[0]
+    assert (row["outcome"], row["vs30_m_per_s"], row["ln_stddev"]) == (
+        "estimated",
+        200.0,
+        0.2,
+    )
+    assert row["log_residual"] == pytest.approx(math.log(200 / 250))
+    none = found[found["vs30_method"] == "direct"].iloc[0]
+    assert (none["outcome"], none["reason"]) == (
+        "not eligible",
+        "the profile does not reach 30 m",
+    )
+    assert (
+        queries.vs30_estimates(conn, "cpt", 20000001, None)["log_residual"].isna().all()
+    )

@@ -12,4 +12,7 @@
     </table>
     </div>
     {{ plots[sounding.cpt_id] | safe }}
+    {% with vs30 = sounding_vs30[sounding.cpt_id], kind = "sounding" %}
+    {% include "views/_vs30.html" %}
+    {% endwith %}
 </section>

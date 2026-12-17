@@ -344,3 +344,7 @@ form {
     border-radius: 4px;
     border-left: 4px solid #007bff;
 }
+
+.no-estimate td {
+    color: #6c757d;
+}
