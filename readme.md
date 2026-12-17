@@ -1,9 +1,11 @@
-## Introduction
+# geotech_data_explorer
 
-This repository contains the source code for the `geotech_data_explorer` package. This is a web application
-that enables access to analysis-ready data products derived from data hosted on the [New Zealand Geotechnical 
-Database (NZGD)](https://nzgd.org.nz/). This repository also contains files for building a Docker image that can be used to run the
-`geotech_data_explorer` package in a containerized environment.
+This is the web app of the NZGD map, <https://quakecoresoft.canterbury.ac.nz/nzgd>:
+it shows on a map the geotechnical tests of the
+[New Zealand Geotechnical Database (NZGD)](https://nzgd.org.nz/), with their
+Vs30 estimates, from three databases made by the package `geotech_extract`.
+It runs on the server Mantle as a Docker container, behind the public server 2p,
+as [docker/mantle/README.md](docker/mantle/README.md) describes.
 
 ## Local development
 
@@ -50,24 +52,26 @@ The [Dockerfile](docker/Dockerfile) builds the code in this checkout, from the
 **repository root**, into an image that runs nginx and uWSGI with one Python
 runtime. `SECRET_KEY` must be supplied when the container starts; it is never
 part of the image. The [local container preview](docker/readme.md) builds a
-candidate image, checks it against a copy of the production proxy route, and
-exports the exact tested image for deployment.
+candidate image, checks it against a folder of databases behind a copy of the
+public route, and exports the exact tested image for a release.
 
 | File | Purpose |
 | --- | --- |
 | [`docker/Dockerfile`](docker/Dockerfile) | Builds the image from this checkout |
+| [`docker/requirements.in`](docker/requirements.in), [`docker/requirements.txt`](docker/requirements.txt) | The image's Python packages, and their lock |
 | [`docker/nzgd.ini`](docker/nzgd.ini) | uWSGI configuration |
 | [`docker/nginx.conf`](docker/nginx.conf) | nginx configuration inside the container |
 | [`docker/start.sh`](docker/start.sh) | Starts nginx and uWSGI and stops the container if either exits |
+| [`docker/config.py.example`](docker/config.py.example) | An example of the settings a server gives the app |
 | [`docker/local-preview.sh`](docker/local-preview.sh) | Builds and checks a candidate image on a workstation |
-| [`docker/export-tested-image.sh`](docker/export-tested-image.sh) | Exports a tested image for transfer to the server |
+| [`docker/preview-proxy.conf`](docker/preview-proxy.conf) | The proxy of the preview, like the public route |
+| [`docker/check_preview.py`](docker/check_preview.py) | The preview's checks, worked out from its databases |
+| [`docker/export-tested-image.sh`](docker/export-tested-image.sh) | Exports a tested image for a release |
+| [`docker/mantle/`](docker/mantle/README.md) | The scripts that install, update and roll back the site on Mantle |
+| [`network_config/2p_nginx_config.conf`](network_config/2p_nginx_config.conf) | The route on 2p that passes `/nzgd` to Mantle |
 
 ## Deployment
 
-The public site runs on Mantle, a QuakeCoRE server, as a rootless Docker
-container started by systemd under the `nzgd_map` account. Each release installs
-an exact tested image that has been copied to the server, rather than pulling
-one from a registry, and the previous release can be restored with one command.
-The installer, rollback script, service helper, production settings and release
-files are in [`docker/mantle`](docker/mantle/README.md), which also describes the
-release procedure. Changes to the servers need the maintainers' approval.
+The public site runs on Mantle. How to update its data, release new code, go
+back, move the app and find what is wrong when it is down is in
+[docker/mantle/README.md](docker/mantle/README.md).
