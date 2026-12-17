@@ -1,5 +1,6 @@
 import markupsafe
 from flask.testing import FlaskClient
+from visible_text import printed_missing_words
 
 from geotech_data_explorer import fields
 
@@ -73,3 +74,7 @@ def test_the_map_says_what_the_estimates_are(client: FlaskClient):
         in text
     )
     assert "query_help#vs30-methods" in text
+
+
+def test_the_help_page_prints_no_word_of_a_missing_value(client: FlaskClient):
+    assert printed_missing_words(client.get("/query_help").get_data(as_text=True)) == []

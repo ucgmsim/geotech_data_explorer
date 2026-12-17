@@ -34,6 +34,25 @@ def format_number(value: object, precision: int = 2) -> str:
     return f"{number:.{precision}f}" if np.isfinite(number) else "Not available"
 
 
+def shown_rows(table: pd.DataFrame) -> list[dict]:
+    """Turn a table into the rows a template shows, a missing value being None.
+
+    A missing value in a table is NaN, ``pd.NA`` or ``NaT``. A template would
+    print it as a word and take it for true, so every table goes through here.
+
+    Parameters
+    ----------
+    table : pd.DataFrame
+        Any table the record page shows.
+
+    Returns
+    -------
+    list[dict]
+        One dict for each row, in the order of the table.
+    """
+    return table.astype(object).where(table.notna(), None).to_dict("records")
+
+
 def _vs30_part(
     conn: sqlite3.Connection, test_kind: str, test_id: int, foster: float | None
 ) -> dict:
@@ -49,7 +68,7 @@ def _vs30_part(
     estimates = estimates.sort_values(["_correlation", "_without_value"], kind="stable")
     return {
         "input": queries.vs30_input(conn, test_kind, test_id),
-        "estimates": estimates.to_dict("records"),
+        "estimates": shown_rows(estimates),
     }
 
 
@@ -97,8 +116,8 @@ def record_page(nzgd_id: int):
             borehole_parts[borehole_id] = {
                 # Only what the page shows: the text of the files stays out of
                 # the template and is offered in the download alone.
-                "tests": tests[_SHOWN_SPT_COLUMNS].to_dict("records"),
-                "layers": queries.soil_layers(conn, borehole_id).to_dict("records"),
+                "tests": shown_rows(tests[_SHOWN_SPT_COLUMNS]),
+                "layers": shown_rows(queries.soil_layers(conn, borehole_id)),
                 "vs30": _vs30_part(conn, "borehole", borehole_id, foster),
                 "plot": plotting.spt_figure(tests).to_html(
                     full_html=False,
@@ -110,10 +129,10 @@ def record_page(nzgd_id: int):
     return flask.render_template(
         "views/record.html",
         record=record,
-        soundings=soundings.to_dict("records"),
+        soundings=shown_rows(soundings),
         plots=plots,
         sounding_vs30=sounding_vs30,
-        boreholes=boreholes.to_dict("records"),
+        boreholes=shown_rows(boreholes),
         borehole_parts=borehole_parts,
     )
 

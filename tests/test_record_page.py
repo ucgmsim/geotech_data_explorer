@@ -5,6 +5,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 from flask.testing import FlaskClient
+from visible_text import printed_missing_words
 
 from geotech_data_explorer import records
 
@@ -241,3 +242,39 @@ def test_a_missing_number_of_the_estimates_says_so(client: FlaskClient):
         "<td>-0.27</td><td>Not available</td><td>Not available</td>"
         "<td>Not available</td>"
     ) in section
+
+
+@pytest.mark.parametrize("nzgd_id", [1001, 1002, 1003, 1004, 1006, 1007])
+def test_no_page_prints_the_word_of_a_missing_value(client: FlaskClient, nzgd_id: int):
+    # The script and style elements are taken out first; see visible_text.py.
+    page = client.get(f"/record/{nzgd_id}").get_data(as_text=True)
+    assert printed_missing_words(page) == []
+
+
+def test_a_missing_groundwater_kind_leaves_no_brackets(client: FlaskClient):
+    text = client.get("/record/1001").get_data(as_text=True)
+    section = _section(text, "cpt-20000002")
+    assert "<td>Not available</td><th>Assumed" in section
+    assert "<td>2.00 (assumed)</td>" in section
+
+
+def test_a_table_is_shown_with_none_for_every_missing_value():
+    table = pd.DataFrame(
+        {
+            "a": [1.5, float("nan")],
+            "b": pd.array([3, None], dtype="Int64"),
+            "c": pd.Series(["x", None], dtype="str"),
+            "d": [None, "y"],
+            "e": pd.to_datetime(["2026-01-02", None]),
+        }
+    )
+    rows = records.shown_rows(table)
+    assert rows[0] == {
+        "a": 1.5,
+        "b": 3,
+        "c": "x",
+        "d": None,
+        "e": pd.Timestamp("2026-01-02"),
+    }
+    assert rows[1] == {"a": None, "b": None, "c": None, "d": "y", "e": None}
+    assert str(rows[0]["b"]) == "3"

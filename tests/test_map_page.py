@@ -6,6 +6,7 @@ import pytest
 from builders import BUILD_ID, make_data_dir
 from flask.testing import FlaskClient
 from plotly_escapes import undo_plotly_escapes
+from visible_text import printed_missing_words
 
 from geotech_data_explorer import create_app, data, filters
 
@@ -253,3 +254,8 @@ def test_secret_is_required(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("SECRET_KEY", raising=False)
     with pytest.raises(RuntimeError, match="SECRET_KEY"):
         create_app(instance_path=str(tmp_path))
+
+
+def test_the_map_page_prints_no_word_of_a_missing_value(client: FlaskClient):
+    # The figures' scripts are taken out first; see visible_text.py.
+    assert printed_missing_words(page(client).get_data(as_text=True)) == []
