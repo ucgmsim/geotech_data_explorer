@@ -173,6 +173,26 @@ def test_a_previous_base_with_a_character_bash_would_act_on_is_refused(
     assert not (mantle / "releases").exists()
 
 
+def test_a_previous_base_with_an_accented_letter_is_refused_in_any_locale(
+    mantle: Path,
+):
+    # In such a locale [A-Za-z] can match an accented letter.
+    result = subprocess.run(
+        ["bash", str(mantle / "make-release-files.sh"), *IDS, "/mnt/caf\u00e9"],
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+        env={**os.environ, "LC_ALL": "en_US.UTF-8"},
+    )
+    assert result.returncode == 1
+    assert result.stderr.endswith(
+        "refused: the previous base must be an absolute path of letters, digits "
+        "and . _ / + - only.\n"
+    )
+    assert not (mantle / "releases").exists()
+
+
 def test_the_written_env_file_reads_back_as_given(mantle: Path):
     previous = "/mnt/old_data/nzgd-map+1.x"
     assert make(mantle, *IDS, previous).returncode == 0

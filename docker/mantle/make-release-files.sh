@@ -8,6 +8,7 @@
 # It runs on a workstation, from any folder, and needs no sudo. If it refuses,
 # it writes nothing.
 set -euo pipefail
+export LC_ALL=C  # so that [A-Za-z] below means plain letters, in every locale
 
 mantle=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
 default_base=/mnt/new_data/web_apps/nzgd_map
