@@ -9,6 +9,6 @@ The folder itself is root's, mode 755.
 
 Folder     What it is
 nzgd_map   The NZGD map, https://quakecoresoft.canterbury.ac.nz/nzgd
-           Repository: https://github.com/ucgmsim/nzgd_map
+           Repository: https://github.com/ucgmsim/geotech_data_explorer
            Unit: nzgd_map.service, under the account nzgd_map, port 7777
            How to look after it: docker/mantle/README.md in its repository
