@@ -95,14 +95,15 @@ install_previous_runs() {
     fi
 }
 
-# Name the data folder that this run made, where a failure keeps it. With
-# --update the same command is refused until the previous release serves again.
+# Name the data folder that this run made, where a failure keeps it. The same
+# command is refused until the previous release serves again (with --update),
+# or until the unit and the links that could not be put back are (without).
 install_kept() {
     [[ -n $data_made ]] || return 0
     if (( install_update )); then
         echo "$data_made is kept: once release $NZGD_MAP_PREVIOUS_RELEASE_ID serves again, the same command, given again, uses it." >&2
     else
-        echo "$data_made is kept: the same command, given again, uses it." >&2
+        echo "$data_made is kept: once nzgd_map.service and the links in data/ are as they were, the same command, given again, uses it." >&2
     fi
 }
 

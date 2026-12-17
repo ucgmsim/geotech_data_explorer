@@ -1008,6 +1008,31 @@ def test_without_update_the_unit_is_left_enabled_or_disabled_as_it_was(
     ) or enabled
 
 
+def test_without_update_a_kept_folder_waits_for_the_unit_to_be_put_back(
+    tmp_path: Path,
+):
+    # Release 20261006 is installed and stopped by hand.
+    mantle = make(tmp_path, "old")
+    mantle.set(active=False)
+    process = mantle.start_install("--data", str(mantle.source), block={"start": [1]})
+    mantle.wait_until_blocked("start", process)
+    # The unit that was kept cannot be put back: a folder is in its place.
+    saved = mantle.base / "releases" / FIRST / "previous-nzgd_map.service"
+    saved.unlink()
+    saved.mkdir()
+    mantle.set(start_faults=["fail"])
+    mantle.release_block("start")
+    run = mantle.finish(process)
+    assert run.last == (
+        f"failed: release {FIRST} did not come up; the service is stopped, as it was"
+    )
+    assert run.lines[-2] == (
+        f"{mantle.data / SOURCE_VERSION} is kept: once nzgd_map.service and the "
+        "links in data/ are as they were, the same command, given again, uses it."
+    )
+    assert (mantle.data / SOURCE_VERSION).is_dir()
+
+
 # ================================================ the same data given again
 
 
