@@ -291,6 +291,18 @@ def test_the_script_waits_while_the_container_starts(site: Site):
     assert len(run.calls("sleep")) == 2
 
 
+def test_a_request_for_the_build_that_fails_is_tried_again(site: Site):
+    run = site.run(str(site.source), failing_requests=2)
+    assert run.last == DONE
+    assert run.state["failing_requests"] == 0
+    (call,) = run.calls("curl")
+    # Never through a proxy that the environment names; a few tries.
+    assert call[call.index("--noproxy") + 1] == "*"
+    assert call[call.index("--retry") + 1] == "5"
+    assert call[call.index("--retry-delay") + 1] == "2"
+    assert "--retry-all-errors" in call
+
+
 # --------------------------------------------------------------- refusals
 
 
@@ -325,6 +337,21 @@ def test_a_release_that_does_not_run_is_refused(site: Site):
     assert not run.calls("systemctl") and not run.calls("sudo")
     assert not (site.data / ".lock").exists()
     assert not (site.data / NEW).exists()
+
+
+@pytest.mark.parametrize("arguments", [["SOURCE"], ["--back"]])
+def test_without_curl_nothing_is_changed(site: Site, arguments: list[str]):
+    (site.bin / "curl").unlink()
+    run = site.run(*[str(site.source) if a == "SOURCE" else a for a in arguments])
+    assert run.lines[-2:] == [
+        "curl is not on this machine.",
+        "refused: a step failed (see the lines above); nothing was changed",
+    ]
+    assert run.returncode != 0
+    assert not run.calls("systemctl") and not run.calls("sudo")
+    assert not (site.data / ".lock").exists()
+    assert not (site.data / NEW).exists()
+    assert site.links() == {"current": OLD, "previous": EARLIER}
 
 
 @pytest.mark.parametrize("current", ["none", "a link to nothing"])

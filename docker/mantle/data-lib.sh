@@ -288,10 +288,14 @@ data_switch() {  # VERSION
     data_set_link current "$1"
 }
 
-# Print the build id that the site's health address answers with.
+# Print the build id that the site's health address answers with. The request
+# goes to the app directly, never to a proxy that the environment names, and
+# is tried again, up to five times, 2 seconds apart: a container that has just
+# started may not answer the first one.
 data_serving_build() {
     local answer
-    answer=$(curl --fail --silent --show-error --max-time 10 http://127.0.0.1:7777/nzgd/health) \
+    answer=$(curl --fail --silent --show-error --max-time 10 --noproxy '*' \
+        --retry 5 --retry-delay 2 --retry-all-errors http://127.0.0.1:7777/nzgd/health) \
         || return 1
     # -I: never import a module from the current folder; root runs this.
     python3 -I -c '

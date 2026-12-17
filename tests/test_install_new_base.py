@@ -834,6 +834,22 @@ def test_a_unit_kept_by_an_earlier_run_is_not_written_over(tmp_path: Path):
     assert_untouched(mantle, run, mantle.unit_of(FIRST), FIRST_IMAGE)
 
 
+@pytest.mark.parametrize("script", ["installer", "rollback"])
+def test_without_curl_nothing_is_touched(tmp_path: Path, script: str):
+    mantle = make(tmp_path, "first" if script == "installer" else "second")
+    (mantle.bin / "curl").unlink()
+    before = tree(mantle.base)
+    if script == "installer":
+        run = mantle.install("--update", "--data", str(mantle.source))
+        unit, image = mantle.unit_of(FIRST), FIRST_IMAGE
+    else:
+        run = mantle.rollback(SECOND)
+        unit, image = mantle.unit_of(SECOND), SECOND_IMAGE
+    assert run.lines[-2:] == ["curl is not on this machine.", STEP_FAILED]
+    assert_untouched(mantle, run, unit, image)
+    assert tree(mantle.base) == before
+
+
 # ============================================ the new release does not come up
 
 

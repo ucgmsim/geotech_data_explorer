@@ -526,6 +526,21 @@ elif command == "curl" and args[-1:] == [HEALTH]:
     if state["kind"] == "old":
         print("curl: (22) The requested URL returned error: 404", file=sys.stderr)
         sys.exit(22)
+    # The test may ask the first requests to be refused. curl tries again by
+    # itself, as often as --retry says, where --retry-all-errors lets it do so
+    # after a refusal; its wait between the tries is left out here.
+    tries = 1
+    if "--retry" in args and "--retry-all-errors" in args:
+        tries += int(args[args.index("--retry") + 1])
+
+    def refuse(state):
+        refused = min(state["failing_requests"], tries)
+        state["failing_requests"] -= refused
+        return refused
+
+    if change(refuse) == tries:
+        print("curl: (7) Failed to connect to 127.0.0.1 port 7777", file=sys.stderr)
+        sys.exit(7)
     import json
 
     print(json.dumps({"status": "ok", "build_id": state["build"]}))
@@ -645,6 +660,7 @@ class Machine:
                     "mount": "",
                     "build": None,
                     "starting_polls": 0,
+                    "failing_requests": 0,
                     "start_faults": [],
                     "every_start_fails": False,
                     "restarts": [],

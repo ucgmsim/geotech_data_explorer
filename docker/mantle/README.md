@@ -393,6 +393,8 @@ The usual lines above `refused: a step failed (see the lines above); the site wa
   or `deployment.env gives NZGD_MAP_BASE=...`: the bundle's `deployment.env` is
   not the one that `make-release-files.sh` wrote for RELEASE. Make the bundle
   again (step 7) with that one.
+- `curl is not on this machine.`: the scripts ask the site for its build with
+  it. Ask whoever looks after the server to install it.
 - `/mnt/new_data is not mounted.`, or
   `The Docker of the account nzgd_map does not answer.`: see
   [section 6](#6-when-the-site-is-down-or-looks-wrong).
@@ -425,7 +427,7 @@ release before it.
 | `refused: there is no earlier data to go back to` | (With `--with-data`.) The version that served before RELEASE was installed is not here: none served then, or it has been removed (the line above says so). Give the rollback without `--with-data`; if that is refused too, ask somebody who knows these scripts. |
 | a line that begins `refused:` from the app's own check, such as `refused: /data/curated.db has schema version 4; this app reads version 3` | PREVIOUS cannot read the data that the site serves. If the line above it says `If release RELEASE was installed together with its data, give --with-data.`, give the same command with `--with-data`. |
 | `refused: the app's check of VERSION could not be run` | See "The Docker of `nzgd_map` does not answer" in [section 6](#6-when-the-site-is-down-or-looks-wrong). |
-| `refused: a step failed (see the lines above); the site was not touched` | The line above it says which. `No unit was kept when release RELEASE was installed: there is no release to go back to.`: it was installed on a machine where nothing ran. `The image of release PREVIOUS, ..., is not in the Docker of nzgd_map.`: load it from `releases/PREVIOUS/image.tar.gz` ([section 1](#1-what-runs-where)), and give the command again. `Drop-in files change nzgd_map.service: look at them first.`: someone changed the unit by hand (`systemctl cat nzgd_map.service` shows the files); ask them. `data/current does not name a data folder.`: see [section 6](#6-when-the-site-is-down-or-looks-wrong). |
+| `refused: a step failed (see the lines above); the site was not touched` | The line above it says which. `No unit was kept when release RELEASE was installed: there is no release to go back to.`: it was installed on a machine where nothing ran. `The image of release PREVIOUS, ..., is not in the Docker of nzgd_map.`: load it from `releases/PREVIOUS/image.tar.gz` ([section 1](#1-what-runs-where)), and give the command again. `Drop-in files change nzgd_map.service: look at them first.`: someone changed the unit by hand (`systemctl cat nzgd_map.service` shows the files); ask them. `curl is not on this machine.`: ask whoever looks after the server to install it. `data/current does not name a data folder.`: see [section 6](#6-when-the-site-is-down-or-looks-wrong). |
 
 ## 4. When the databases change shape
 

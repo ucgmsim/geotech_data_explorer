@@ -271,6 +271,8 @@ install_stations_new=$NZGD_MAP_BASE/data/.$NZGD_MAP_STATIONS_NAME.new
 
 # ------------------------------------------------------------------------
 # 2. Every check that changes nothing.
+# curl asks the site for its build once the new release has started.
+command -v curl >/dev/null || fail_because "curl is not on this machine."
 [[ $(id -u nzgd_map) == 1010 && $(id -g nzgd_map) == 1011 ]] \
     || fail_because "The account nzgd_map is not uid 1010 and gid 1011, as the unit expects."
 mountpoint -q /mnt/new_data || fail_because "/mnt/new_data is not mounted."

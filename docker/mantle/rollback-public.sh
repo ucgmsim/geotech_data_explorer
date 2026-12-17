@@ -117,6 +117,8 @@ fi
 [[ $("${data_docker[@]}" image inspect --format '{{.Id}}' "$NZGD_MAP_PREVIOUS_IMAGE_ID" 2>/dev/null) \
     == "$NZGD_MAP_PREVIOUS_IMAGE_ID" ]] \
     || fail_because "The image of release $NZGD_MAP_PREVIOUS_RELEASE_ID, $NZGD_MAP_PREVIOUS_IMAGE_ID, is not in the Docker of nzgd_map."
+# curl asks the site for its build once the previous release has started.
+command -v curl >/dev/null || fail_because "curl is not on this machine."
 if (( rollback_with_data && ! rollback_same_base )); then
     end_with "refused: release $NZGD_MAP_PREVIOUS_RELEASE_ID does not read data/current; leave out --with-data"
 fi

@@ -120,6 +120,8 @@ data_image=$NZGD_MAP_IMAGE_ID
 data_docker=(sudo -u nzgd_map /usr/bin/docker --host unix:///run/user/1010/docker.sock)
 source "$update_release/data-lib.sh"
 
+# curl asks the site for its build once it has restarted.
+command -v curl >/dev/null || { echo "curl is not on this machine." >&2; exit 1; }
 # After a rollback an older release's shortcut would check the data with an
 # image that no longer serves it.
 cmp -s -- "$update_unit" "$update_release/nzgd_map.service" \
