@@ -5,7 +5,7 @@ from typing import Any
 
 from flask import Flask
 
-from . import data
+from . import converters, data
 
 
 def create_app(
@@ -38,6 +38,9 @@ def create_app(
     if not app.config["SECRET_KEY"]:
         raise RuntimeError("Set SECRET_KEY in the environment or instance/config.py.")
     app.config["BUILD_INFO"] = data.check_data_dir(app.config["DATA_DIR"])
+
+    # The routes use <id:...> for the ids of the databases.
+    app.url_map.converters["id"] = converters.IdConverter
 
     # import our views and register them with the app.
     from geotech_data_explorer import records, views

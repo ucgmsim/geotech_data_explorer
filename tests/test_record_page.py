@@ -50,6 +50,22 @@ def test_a_number_too_large_for_sqlite_is_not_found(client: FlaskClient):
     assert client.get("/record/99999999999999999999999").status_code == 404
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        # Past Python's limit on the digits of an int.
+        pytest.param("/record/" + "9" * 5000, id="5000 digits"),
+        # A leading zero would give record 1001 a second address.
+        pytest.param("/record/01001", id="leading zero"),
+        pytest.param("/record/١٠٠١", id="Arabic-Indic digits"),
+        # 2**63, one above the largest integer SQLite holds.
+        pytest.param("/record/9223372036854775808", id="2**63"),
+    ],
+)
+def test_a_number_not_written_as_an_id_is_not_found(client: FlaskClient, path: str):
+    assert client.get(path).status_code == 404
+
+
 def test_a_record_of_another_kind_has_a_page(client: FlaskClient):
     response = client.get("/record/1007")
     assert response.status_code == 200

@@ -21,7 +21,7 @@ def format_number(value: object, precision: int = 2) -> str:
     return f"{number:.{precision}f}" if np.isfinite(number) else "Not available"
 
 
-@bp.route("/record/<int:nzgd_id>")
+@bp.route("/record/<id:nzgd_id>")
 def record_page(nzgd_id: int):
     """Show the details of one record.
 
