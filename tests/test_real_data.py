@@ -172,7 +172,7 @@ def test_the_map_page_shows_the_count(
     map_page: bytes, tests_on_map: pd.DataFrame
 ) -> None:
     assert len(map_page) > 0
-    shown = f"Showing {len(tests_on_map)} tests".encode()
+    shown = f"Showing {len(tests_on_map)} soundings and boreholes".encode()
     found = shown in map_page
     assert found, "the map page does not give the count of tests"
 

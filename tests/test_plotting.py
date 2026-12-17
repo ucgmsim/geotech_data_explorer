@@ -3,6 +3,7 @@ plots of a sounding's trace, of a borehole's SPT tests, of a velocity profile
 and of a dilatometer test."""
 
 import json
+import sqlite3
 from pathlib import Path
 
 import pandas as pd
@@ -82,7 +83,7 @@ def test_the_hover_text_names_the_test_the_correlation_and_the_method(
     hover = _hover(figure)
     assert hover["Sounding 20000001"][2:5] == [
         "CPT_1001_a.xlsx",
-        "15.00",
+        "15.00 m",
         "200.00 m/s (andrus_2007_pleistocene, boore_2004)",
     ]
     assert (
@@ -90,6 +91,31 @@ def test_the_hover_text_names_the_test_the_correlation_and_the_method(
     )
     assert hover["Borehole 30000001"][4] == "Unavailable for selected correlations"
     assert hover["Borehole 30000003"][2] == "BH_1006 &lt;b&gt;.pdf"
+
+
+def test_a_depth_has_its_unit_and_a_missing_depth_has_none(
+    map_frame: pd.DataFrame, no_others: pd.DataFrame
+):
+    map_frame.loc[map_frame["test_id"] == 20000002, "max_depth_m"] = float("nan")
+    figure, _ = plotting.map_figure(
+        map_frame, "vs30", STATIONS, CORRELATIONS, no_others
+    )
+    hover = _hover(figure)
+    assert hover["Sounding 20000001"][3] == "15.00 m"
+    assert hover["Sounding 20000002"][3] == "Unavailable"
+    for trace in figure.data:
+        assert "<br>Maximum depth: %{customdata[3]}<br>" in trace.hovertemplate
+
+
+def test_the_map_is_clear_of_plotlys_buttons(
+    map_frame: pd.DataFrame, no_others: pd.DataFrame
+):
+    # Plotly's buttons lie above the map's top edge, where they cover neither
+    # the map nor the title of its colour bar.
+    figure, _ = plotting.map_figure(
+        map_frame, "vs30", STATIONS, CORRELATIONS, no_others
+    )
+    assert figure.layout.margin.t >= 40
 
 
 def test_the_hover_text_names_the_correlation_of_each_kind(
@@ -173,7 +199,7 @@ def test_the_hover_text_of_a_velocity_profile_and_a_dilatometer_test(
         "/test/40000001",
         "S-wave velocity profile 40000001",
         "CPT_1001_a.xlsx",
-        "15.00",
+        "15.00 m",
         "3",
     ]
     assert hover["P-wave velocity profile 40000003"][2] == "DMT_1007 &lt;b&gt;.xlsx"
@@ -181,7 +207,7 @@ def test_the_hover_text_of_a_velocity_profile_and_a_dilatometer_test(
         "/test/50000001",
         "Dilatometer test 50000001",
         "DMT_1007.xlsx",
-        "2.00",
+        "2.00 m",
         "2",
     ]
     dilatometers, profiles = figure.data[-2:]
@@ -190,9 +216,30 @@ def test_the_hover_text_of_a_velocity_profile_and_a_dilatometer_test(
     for trace in (dilatometers, profiles):
         assert trace.hovertemplate == (
             "<b>%{hovertext}</b><br>%{customdata[1]}<br>%{customdata[2]}"
-            "<br>Maximum depth: %{customdata[3]} m"
+            "<br>Maximum depth: %{customdata[3]}"
             "<br>Readings: %{customdata[4]}<extra></extra>"
         )
+
+
+def test_the_hover_text_of_tests_whose_readings_were_deleted(
+    data_dir: Path, map_frame: pd.DataFrame
+):
+    with sqlite3.connect(data_dir / "curated.db") as writable:
+        writable.execute(
+            "DELETE FROM velocity_reading WHERE velocity_profile_id = 40000003"
+        )
+        writable.execute(
+            "DELETE FROM dilatometer_reading WHERE dilatometer_id = 50000002"
+        )
+    with data.open_data(data_dir) as conn:
+        others = queries.other_tests(conn)
+    others["test_url"] = "/test"
+    figure, _ = plotting.map_figure(map_frame, "vs30", STATIONS, CORRELATIONS, others)
+    hover = _hover(figure)
+    # Maximum depth: Unavailable, and Readings: 0.
+    assert hover["P-wave velocity profile 40000003"][3:] == ["Unavailable", "0"]
+    assert hover["Dilatometer test 50000002"][3:] == ["Unavailable", "0"]
+    assert hover["S-wave velocity profile 40000002"][3:] == ["3.00 m", "3"]
 
 
 @pytest.mark.parametrize("colour_by", list(plotting.LABELS))

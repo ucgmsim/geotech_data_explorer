@@ -39,9 +39,9 @@ def test_the_map_page(client: FlaskClient):
     response = page(client)
     text = response.get_data(as_text=True)
     assert response.status_code == 200
-    assert "Showing 5 tests from 4 NZGD records" in text
+    assert "Showing 5 soundings and boreholes from 4 NZGD records" in text
     assert (
-        "5 tests match your query: 2 with a Vs30 estimate for the selected correlations; 3 without."
+        "5 soundings and boreholes match your query: 2 with a Vs30 estimate for the selected correlations; 3 without."
         in text
     )
     assert "Database built on 2 January 2026 with geotech_extract 1.0.0" in text
@@ -53,21 +53,56 @@ def test_the_map_page(client: FlaskClient):
     assert "hammer" not in text.lower()
 
 
-OTHER_COUNTS = "Also on the map, without a Vs30 estimate: "
+OTHER_COUNTS = "Also shown, without a Vs30 estimate: "
 
 
 def test_the_map_page_counts_the_velocity_profiles_and_dilatometer_tests(
     client: FlaskClient,
 ):
     text = page(client).get_data(as_text=True)
-    assert "Showing 5 tests from 4 NZGD records" in text
+    assert "Showing 5 soundings and boreholes from 4 NZGD records" in text
     counts = OTHER_COUNTS + "3 velocity profiles and 2 dilatometer tests."
     # Below the counts of the soundings and boreholes that match the query.
     assert text.index("3 without.") < text.index(counts)
     assert (
-        "Velocity profiles (green) and dilatometer tests (dark blue) have no Vs30 "
-        "estimate; click their name in the map key to hide or show them."
+        "The histogram is of soundings and boreholes only: 2 are in it; "
+        "3 have no value for this parameter."
     ) in text
+
+
+# The paragraph above the map: what is said of every marker, and what is said
+# of the velocity profiles and dilatometer tests when there is one.
+ABOUT_THE_MARKERS = (
+    "Click a marker to open the page of its record at that test. The size of a "
+    "sounding's or a borehole's marker follows the absolute Vs30 log residual "
+    "with Foster (2019), with a smallest size where there is none. It is grey "
+    "where there is no value for the selected colour parameter."
+)
+ABOUT_THE_OTHER_TESTS = (
+    "Velocity profiles (green) and dilatometer tests (dark blue) have no Vs30 "
+    "estimate and keep their colour and size. Click their name in the map key to "
+    "hide or show them: where a record also holds a sounding, its marker can lie "
+    "underneath."
+)
+
+
+@pytest.mark.parametrize(
+    ("query", "with_others"),
+    [
+        ({}, True),
+        ({"query": 'type_prefix == "DMT"'}, True),
+        ({"query": 'type_prefix == "BH"'}, False),
+        ({"vs30_availability": "available"}, False),
+        ({"query": "vs30 >"}, False),
+    ],
+)
+def test_the_paragraph_above_the_map_speaks_of_the_other_tests_when_shown(
+    client: FlaskClient, query: dict, with_others: bool
+):
+    text = page(client, **query).get_data(as_text=True)
+    assert ABOUT_THE_MARKERS in text
+    assert (ABOUT_THE_MARKERS + " " + ABOUT_THE_OTHER_TESTS in text) is with_others
+    assert ("Velocity profiles (green)" in text) is with_others
 
 
 @pytest.mark.parametrize(
@@ -106,7 +141,7 @@ def test_the_filter_and_the_availability_choose_the_other_tests_too(
 
 def test_the_dilatometer_tests_alone_are_on_the_map(client: FlaskClient):
     text = page(client, query='type_prefix == "DMT"').get_data(as_text=True)
-    assert "Showing 0 tests from 0 NZGD records" in text
+    assert "Showing 0 soundings and boreholes from 0 NZGD records" in text
     assert "No tests match" not in text
     links = undo_plotly_escapes(text)
     assert "/record/1007#dilatometer-50000001" in links
@@ -161,7 +196,7 @@ def test_the_other_tests_leave_the_histogram_and_the_counts_as_they_are(
     without = page(client, colour_by=field, hist_by=field).get_data(as_text=True)
     assert OTHER_COUNTS + "3 velocity profiles and 2 dilatometer tests." in with_others
     assert OTHER_COUNTS + "0 velocity profiles and 0 dilatometer tests." in without
-    assert "Histogram includes" in _histogram_and_counts(with_others)
+    assert "The histogram is of" in _histogram_and_counts(with_others)
     assert _histogram_and_counts(with_others) == _histogram_and_counts(without)
 
 
@@ -182,22 +217,46 @@ def test_the_tests_without_coordinates_are_counted_of_every_kind(
     ("query", "shown"),
     [
         ({"vs30_correlation": "boore_2011"}, "3 with a Vs30 estimate"),
-        ({"vs30_availability": "available"}, "Showing 2 tests from 1 NZGD records"),
-        ({"vs30_availability": "unavailable"}, "Showing 3 tests from 3 NZGD records"),
-        ({"query": 'type_prefix == "BH"'}, "Showing 2 tests from 2 NZGD records"),
-        ({"query": "vs30_method == 'direct'"}, "Showing 1 tests from 1 NZGD records"),
+        (
+            {"vs30_availability": "available"},
+            "Showing 2 soundings and boreholes from 1 NZGD records",
+        ),
+        (
+            {"vs30_availability": "unavailable"},
+            "Showing 3 soundings and boreholes from 3 NZGD records",
+        ),
+        (
+            {"query": 'type_prefix == "BH"'},
+            "Showing 2 soundings and boreholes from 2 NZGD records",
+        ),
+        (
+            {"query": "vs30_method == 'direct'"},
+            "Showing 1 soundings and boreholes from 1 NZGD records",
+        ),
         (
             {"query": "hammer_efficiency_percent > 60"},
-            "Showing 1 tests from 1 NZGD records",
+            "Showing 1 soundings and boreholes from 1 NZGD records",
         ),
         (
             {"query": 'investigation_date > "2020-01-01"'},
-            "Showing 3 tests from 2 NZGD records",
+            "Showing 3 soundings and boreholes from 2 NZGD records",
         ),
-        ({"colour_by": "type_prefix", "hist_by": "max_depth_m"}, "Showing 5 tests"),
-        ({"query": "cpt_id > 20000001"}, "Showing 2 tests from 2 NZGD records"),
-        ({"query": "borehole_id.isna()"}, "Showing 3 tests from 2 NZGD records"),
-        ({"query": "cpt_id != 20000001"}, "Showing 4 tests from 4 NZGD records"),
+        (
+            {"colour_by": "type_prefix", "hist_by": "max_depth_m"},
+            "Showing 5 soundings and boreholes",
+        ),
+        (
+            {"query": "cpt_id > 20000001"},
+            "Showing 2 soundings and boreholes from 2 NZGD records",
+        ),
+        (
+            {"query": "borehole_id.isna()"},
+            "Showing 3 soundings and boreholes from 2 NZGD records",
+        ),
+        (
+            {"query": "cpt_id != 20000001"},
+            "Showing 4 soundings and boreholes from 4 NZGD records",
+        ),
     ],
 )
 def test_choices_and_filters(client: FlaskClient, query: dict, shown: str):
@@ -278,7 +337,7 @@ def test_the_counts_of_the_query_come_before_the_availability_choice(
 ):
     text = page(client, vs30_availability=choice).get_data(as_text=True)
     assert (
-        "5 tests match your query: 2 with a Vs30 estimate for the selected correlations; 3 without."
+        "5 soundings and boreholes match your query: 2 with a Vs30 estimate for the selected correlations; 3 without."
         in text
     )
     assert 'id="availability-select"' in text
@@ -288,8 +347,9 @@ def test_the_counts_of_the_query_come_before_the_availability_choice(
 def test_the_histogram_counts_the_values_it_draws(client: FlaskClient):
     text = page(client, query="vs30 > 250", hist_by="vs30").get_data(as_text=True)
     assert (
-        "Showing 1 tests" in text
-        and "Histogram includes 1 tests; 0 have no value" in text
+        "Showing 1 soundings and boreholes" in text
+        and "The histogram is of soundings and boreholes only: 1 are in it; 0 have no value"
+        in text
     )
 
 
@@ -298,7 +358,7 @@ def test_an_empty_selection_renders(client: FlaskClient, query: str):
     response = page(client, query=query)
     assert response.status_code == 200
     assert (
-        "Showing 0 tests from 0 NZGD records" in response.text
+        "Showing 0 soundings and boreholes from 0 NZGD records" in response.text
         and "No tests match" in response.text
     )
 
@@ -308,7 +368,8 @@ def test_a_histogram_without_values_renders(client: FlaskClient):
     assert response.status_code == 200
     assert (
         "No values available" in response.text
-        and "Histogram includes 0 tests; 3 have no value" in response.text
+        and "The histogram is of soundings and boreholes only: 0 are in it; 3 have no value"
+        in response.text
     )
 
 

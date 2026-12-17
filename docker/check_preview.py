@@ -258,7 +258,9 @@ class Preview:
 
 def _shown_count(text: str) -> tuple[int, int] | None:
     """Give (tests, records) of 'Showing N tests from M NZGD records'."""
-    found = re.search(r"Showing (\d+) tests from (\d+) NZGD records", text)
+    found = re.search(
+        r"Showing (\d+) soundings and boreholes from (\d+) NZGD records", text
+    )
     return (int(found[1]), int(found[2])) if found else None
 
 

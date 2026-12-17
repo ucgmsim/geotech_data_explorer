@@ -23,7 +23,9 @@
             {% for example, meaning in [
                 ('(vs30 < 200) & (region == "Canterbury")', "tests with a Vs30 below 200 m/s in the Canterbury region"),
                 ('type_prefix == "BH"', "boreholes only"),
+                ('test_kind == "velocity_profile"', "velocity profiles only, of S and P waves"),
                 ('type_prefix == "VS"', "velocity profiles of S waves only"),
+                ('type_prefix == "DMT"', "dilatometer tests only"),
                 ("max_depth_m > 20", "tests that go deeper than 20 m"),
                 ('investigation_date > "2020-01-01"', "investigations that ended after 1 January 2020"),
                 ("measured_gwl_m.notna()", "tests where the investigation measured the ground water level"),
@@ -34,6 +36,7 @@
             <li><code>{{ example }}</code> - {{ meaning }}</li>
             {% endfor %}
         </ul>
+        <p>The examples with <code>test_kind</code> and <code>type_prefix</code> show one kind of test alone, which helps where the map is crowded.</p>
 
         <h2>Syntax</h2>
         <p>A filter compares fields with values. These are accepted:</p>

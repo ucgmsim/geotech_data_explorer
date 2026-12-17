@@ -1,4 +1,5 @@
 import markupsafe
+import pytest
 from flask.testing import FlaskClient
 from visible_text import printed_missing_words
 
@@ -7,7 +8,9 @@ from geotech_data_explorer import fields
 EXAMPLES = [
     '(vs30 < 200) & (region == "Canterbury")',
     'type_prefix == "BH"',
+    'test_kind == "velocity_profile"',
     'type_prefix == "VS"',
+    'type_prefix == "DMT"',
     "max_depth_m > 20",
     'investigation_date > "2020-01-01"',
     "measured_gwl_m.notna()",
@@ -82,17 +85,47 @@ def test_the_map_says_what_the_estimates_are(client: FlaskClient):
 
 def test_the_help_page_says_which_tests_have_no_estimate(client: FlaskClient):
     text = client.get("/query_help").get_data(as_text=True)
-    assert (
-        "<code>type_prefix == &#34;VS&#34;</code> - velocity profiles of S waves only"
-        in text
-    )
     assert "Velocity profiles and dilatometer tests have no Vs30 estimate." in text
-    # The example picks the profiles of S waves alone.
-    shown = client.get("/", query_string={"query": 'type_prefix == "VS"'}).get_data(
-        as_text=True
+
+
+def test_the_help_page_shows_how_to_see_one_kind_of_test_alone(client: FlaskClient):
+    text = client.get("/query_help").get_data(as_text=True)
+    examples = text.index("<h2>Examples</h2>")
+    for shown in (
+        (
+            "<code>test_kind == &#34;velocity_profile&#34;</code> - velocity "
+            "profiles only, of S and P waves"
+        ),
+        "<code>type_prefix == &#34;VS&#34;</code> - velocity profiles of S waves only",
+        "<code>type_prefix == &#34;DMT&#34;</code> - dilatometer tests only",
+    ):
+        assert shown in text[examples:], shown
+    # Under the list of examples.
+    sentence = (
+        "The examples with <code>test_kind</code> and <code>type_prefix</code> show "
+        "one kind of test alone, which helps where the map is crowded."
     )
-    assert "Showing 0 tests from 0 NZGD records" in shown
-    assert "2 velocity profiles and 0 dilatometer tests." in shown
+    assert text.index("</ul>", examples) < text.index(sentence)
+    assert text.index(sentence) < text.index("<h2>Syntax</h2>")
+
+
+@pytest.mark.parametrize(
+    ("example", "shown"),
+    [
+        (
+            'test_kind == "velocity_profile"',
+            "3 velocity profiles and 0 dilatometer tests.",
+        ),
+        ('type_prefix == "VS"', "2 velocity profiles and 0 dilatometer tests."),
+        ('type_prefix == "DMT"', "0 velocity profiles and 2 dilatometer tests."),
+    ],
+)
+def test_an_example_of_one_kind_shows_that_kind_alone_on_the_map(
+    client: FlaskClient, example: str, shown: str
+):
+    text = client.get("/", query_string={"query": example}).get_data(as_text=True)
+    assert "Showing 0 soundings and boreholes from 0 NZGD records" in text
+    assert "Also shown, without a Vs30 estimate: " + shown in text
 
 
 def test_the_help_page_gives_the_rule_of_a_missing_value(client: FlaskClient):

@@ -68,9 +68,12 @@ def _numeric(series: pd.Series) -> pd.Series:
     )
 
 
-def _formatted(series: pd.Series, missing: str = "Unavailable") -> pd.Series:
+def _formatted(
+    series: pd.Series, missing: str = "Unavailable", unit: str = ""
+) -> pd.Series:
+    """Write each number with two decimals and ``unit``; a missing one as ``missing``."""
     return _numeric(series).map(
-        lambda value: f"{value:.2f}" if pd.notna(value) else missing
+        lambda value: f"{value:.2f}{unit}" if pd.notna(value) else missing
     )
 
 
@@ -100,7 +103,7 @@ def _other_layer(
                 )
             ],
             "source": tests["source_file"].fillna("").map(escape),
-            "depth": _formatted(tests["max_depth_m"]),
+            "depth": _formatted(tests["max_depth_m"], unit=" m"),
             "readings": tests["reading_count"].astype(str),
         }
     )
@@ -115,7 +118,7 @@ def _other_layer(
         customdata=custom_data.to_numpy(),
         hovertemplate=(
             "<b>%{hovertext}</b><br>%{customdata[1]}<br>%{customdata[2]}"
-            "<br>Maximum depth: %{customdata[3]} m"
+            "<br>Maximum depth: %{customdata[3]}"
             "<br>Readings: %{customdata[4]}<extra></extra>"
         ),
     )
@@ -157,7 +160,7 @@ def map_figure(
         for kind, test_id in zip(frame["test_kind"], frame["test_id"], strict=True)
     ]
     frame["_source"] = frame["source_file"].fillna("").map(escape)
-    frame["_depth"] = _formatted(frame["max_depth_m"])
+    frame["_depth"] = _formatted(frame["max_depth_m"], unit=" m")
     frame["_vs30"] = [
         f"{vs30:.2f} m/s ({escape(correlations[kind])}, {escape(method)})"
         if available
@@ -239,7 +242,7 @@ def map_figure(
             marker_sizeref=size_reference,
             hovertemplate=(
                 "<b>%{hovertext}</b><br>%{customdata[1]}<br>%{customdata[2]}"
-                "<br>Maximum depth: %{customdata[3]} m"
+                "<br>Maximum depth: %{customdata[3]}"
                 "<br>Vs30: %{customdata[4]}"
                 "<br>Vs30 log residual: %{customdata[5]}"
                 f"<br>{LABELS[colour_by]}: %{{customdata[6]}}<extra></extra>"
@@ -277,7 +280,9 @@ def map_figure(
     )
     figure.update_layout(
         map={"style": "carto-positron", "center": centre, "zoom": 4},
-        margin={"l": 0, "r": 0, "t": 0, "b": 0},
+        # The top margin keeps Plotly's buttons above the map, clear of the
+        # title of the colour bar.
+        margin={"l": 0, "r": 0, "t": 40, "b": 0},
         legend={"title": "Map key", "itemsizing": "constant", "x": 0.01, "y": 0.99},
         uirevision="nzgd-map",
     )
