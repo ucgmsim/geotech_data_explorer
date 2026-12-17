@@ -58,6 +58,7 @@ def test_it_runs_as_a_module(data_dir: Path) -> None:
         capture_output=True,
         text=True,
         check=False,
+        cwd=Path(__file__).resolve().parents[1],
     )
     assert (done.returncode, done.stdout.strip()) == (0, f"ok: build {BUILD_ID}")
 
@@ -177,6 +178,7 @@ def test_a_failing_page_is_one_line_when_run_as_a_module_in_a_child_process(
         capture_output=True,
         text=True,
         check=False,
+        cwd=Path(__file__).resolve().parents[1],
     )
     assert done.returncode == 1 and done.stdout == ""
     assert done.stderr.count("\n") == 1

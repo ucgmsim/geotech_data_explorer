@@ -5,14 +5,16 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "geotech_data_explorer"
 authors = [{ name = "QuakeCoRE" }]
-description = "An interactive website for exploring extracted NZGD data"
+description = "An interactive website for exploring geotechnical tests extracted from the New Zealand Geotechnical Database"
+license = "MIT"
+license-files = ["LICENSE"]
 readme = "readme.md"
 requires-python = ">=3.12"
 dynamic = ["version"]
 dependencies = [
     'flask>=3.1',
     'numpy>=1.26',
-    'pandas>=2.2',
+    'pandas>=3.0',
     'plotly>=5.24',
     'werkzeug>=3.1',
 ]
@@ -58,16 +60,7 @@ ignore = ["D104"]
 convention = "numpy"
 
 [tool.ruff.lint.isort]
-known-first-party = [
-    "source_modelling",
-    "workflow",
-    "pygmt_helper",
-    "qcore",
-    "empirical",
-    "nshmdb",
-    "IM_calculation",
-    "mera",
-]
+known-first-party = ["geotech_data_explorer"]
 
 [tool.ruff.lint.per-file-ignores]
 # Ignore no docstring in __init__.py
