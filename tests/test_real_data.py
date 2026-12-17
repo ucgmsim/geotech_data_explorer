@@ -213,15 +213,19 @@ def _no_missing_words(page: bytes) -> None:
 
 # The columns of a sounding whose text the app must never show.
 HIDDEN_CPT_COLUMNS = ("source_sheet", "source_location", "termination_as_written")
+# A text of one or two characters (the databases hold "0" as the sheet of every
+# file read as text) is found inside any page, so it proves nothing.
+MIN_HIDDEN_TEXT_LENGTH = 4
 
 
 def _first_sounding_with_hidden_text(
     conn: sqlite3.Connection,
 ) -> tuple[int, int, int] | None:
-    """Give (nzgd_id, record_id, cpt_id) of the first sounding that has a text
-    that is never shown and is on a record that is not merged into another."""
+    """Give (nzgd_id, record_id, cpt_id) of the first sounding that has a text,
+    of at least MIN_HIDDEN_TEXT_LENGTH characters, that is never shown and is on a record that is not merged into another."""
     has_text = " OR ".join(
-        f"coalesce(c.{name}, '') != ''" for name in HIDDEN_CPT_COLUMNS
+        f"length(coalesce(c.{name}, '')) >= {MIN_HIDDEN_TEXT_LENGTH}"
+        for name in HIDDEN_CPT_COLUMNS
     )
     return conn.execute(
         f"""
@@ -254,7 +258,7 @@ def test_a_sounding_and_its_downloads(
     held = 0
     for row in rows:
         for text in row:
-            if not text:
+            if not text or len(text) < MIN_HIDDEN_TEXT_LENGTH:
                 continue
             held += 1
             # As written, and as either escape writes it: html.escape writes '
