@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
-from builders import make_data_dir
+from builders import insert, make_data_dir
 from werkzeug.middleware.dispatcher import DispatcherMiddleware
 from werkzeug.serving import make_server
 from werkzeug.wrappers import Response
@@ -76,6 +76,36 @@ def test_what_to_expect_of_the_made_up_data(data_dir: Path):
     assert found.readings == 3
     assert found.spt_tests == 3
     assert found.soil_layers == 2
+    assert found.velocity_profiles == 3
+    assert found.dilatometers == 2
+    assert found.velocity_profile == (1001, 40000001)
+    assert found.dilatometer == (1007, 50000001)
+    assert found.velocity_readings == 3
+    assert found.dilatometer_readings == 2
+
+
+def _without_other_tests(folder: Path) -> None:
+    """Delete every velocity profile and dilatometer test of ``folder``."""
+    with sqlite3.connect(folder / "curated.db") as conn:
+        for table in (
+            "velocity_reading",
+            "velocity_profile",
+            "dilatometer_reading",
+            "dilatometer",
+        ):
+            conn.execute(f"DELETE FROM {table}")
+    conn.close()
+
+
+def test_what_to_expect_of_data_without_velocity_profiles_or_dilatometer_tests(
+    data_dir: Path,
+):
+    _without_other_tests(data_dir)
+    found = check_preview.expected(data_dir)
+    assert (found.velocity_profiles, found.dilatometers) == (0, 0)
+    assert (found.velocity_profile, found.dilatometer) == (None, None)
+    assert (found.velocity_readings, found.dilatometer_readings) == (0, 0)
+    assert found.tests == 5 and found.sounding == (1001, 20000001)
 
 
 def test_the_checks_pass_on_the_app(
@@ -87,6 +117,17 @@ def test_the_checks_pass_on_the_app(
     assert output.out.rstrip().endswith(
         f"All preview checks passed for build {check_preview.expected(data_dir).build_id}."
     )
+
+
+def test_the_checks_pass_on_an_app_without_velocity_profiles_or_dilatometer_tests(
+    served_origin: str, data_dir: Path, capsys: pytest.CaptureFixture
+):
+    # The app reads data_dir at each request, so it serves the data as it is now.
+    _without_other_tests(data_dir)
+    status = check_preview.main([served_origin, "--data", str(data_dir), "--app-only"])
+    output = capsys.readouterr()
+    assert status == 0, output.err
+    assert "All preview checks passed for build" in output.out
 
 
 def test_data_of_another_build_fails_the_first_check(
@@ -118,8 +159,161 @@ def test_a_page_with_another_count_fails_with_a_sentence(
     status = check_preview.main([served_origin, "--data", str(other), "--app-only"])
     error = capsys.readouterr().err
     assert status == 1
-    assert "the map shows 5 tests, expected 4" in error
+    assert "the map shows 5 soundings and boreholes, expected 4" in error
     assert "Traceback" not in error
+
+
+def _failure(origin: str, folder: Path, capsys: pytest.CaptureFixture) -> str:
+    """Run the checks of ``folder`` on ``origin``; give their one line of failure."""
+    status = check_preview.main([origin, "--data", str(folder), "--app-only"])
+    error = capsys.readouterr().err
+    assert status == 1
+    assert error.count("\n") == 1 and "Traceback" not in error
+    return error.strip()
+
+
+def test_a_page_with_another_count_of_velocity_profiles_fails_with_a_sentence(
+    served_origin: str, data_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture
+):
+    # The app serves one profile fewer than the folder holds.
+    with sqlite3.connect(data_dir / "curated.db") as conn:
+        conn.execute(
+            "DELETE FROM velocity_reading WHERE velocity_profile_id = 40000002"
+        )
+        conn.execute(
+            "DELETE FROM velocity_profile WHERE velocity_profile_id = 40000002"
+        )
+    conn.close()
+    other = make_data_dir(tmp_path / "other")
+    assert _failure(served_origin, other, capsys) == (
+        "FAIL the map shows 2 velocity profiles, expected 3"
+    )
+
+
+def test_a_page_with_another_count_of_dilatometer_tests_fails_with_a_sentence(
+    served_origin: str, tmp_path: Path, capsys: pytest.CaptureFixture
+):
+    # The folder holds one dilatometer test more than the app serves.
+    other = make_data_dir(tmp_path / "other")
+    with sqlite3.connect(other / "curated.db") as conn:
+        insert(
+            conn,
+            "dilatometer",
+            {
+                "dilatometer_id": 50000003,
+                "record_id": 10000007,
+                "sounding_match": "only",
+                "source_file": "DMT_1007_c.xlsx",
+                "source_kind": "file of the investigation",
+            },
+        )
+    conn.close()
+    assert _failure(served_origin, other, capsys) == (
+        "FAIL the map shows 2 dilatometer tests, expected 3"
+    )
+
+
+@pytest.mark.parametrize(
+    ("table", "column", "test_id"),
+    [
+        ("velocity_profile", "velocity_profile_id", 40000001),
+        ("dilatometer", "dilatometer_id", 50000001),
+    ],
+)
+def test_a_missing_section_fails_with_a_sentence(
+    served_origin: str,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture,
+    table: str,
+    column: str,
+    test_id: int,
+):
+    # The folder puts the test on record 1002, whose page on the app lacks it.
+    other = make_data_dir(tmp_path / "other")
+    with sqlite3.connect(other / "curated.db") as conn:
+        conn.execute(
+            f"UPDATE {table} SET record_id = 10000002 WHERE {column} = ?", (test_id,)
+        )
+    conn.close()
+    assert _failure(served_origin, other, capsys) == (
+        f'FAIL the page of record 1002 has no id="{table}-{test_id}"'
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "path"),
+    [
+        (
+            "VELOCITY_READINGS_HEADER",
+            "/nzgd/record/1001/velocity_profile/40000001/readings.csv",
+        ),
+        (
+            "DILATOMETER_READINGS_HEADER",
+            "/nzgd/record/1007/dilatometer/50000001/readings.csv",
+        ),
+    ],
+    ids=["velocity profile", "dilatometer test"],
+)
+def test_a_download_with_another_header_fails_with_a_sentence(
+    served_origin: str,
+    data_dir: Path,
+    capsys: pytest.CaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    path: str,
+):
+    monkeypatch.setattr(check_preview, name, "nzgd_id,another_header")
+    assert _failure(served_origin, data_dir, capsys).startswith(
+        f"FAIL {path} starts with ["
+    )
+
+
+@pytest.mark.parametrize(
+    ("table", "reading", "path", "rows"),
+    [
+        (
+            "velocity_reading",
+            {
+                "velocity_profile_id": 40000001,
+                "reading_number": 4,
+                "top_depth_m": 15.0,
+                "bottom_depth_m": 20.0,
+                "velocity_m_per_s": 300.0,
+            },
+            "/nzgd/record/1001/velocity_profile/40000001/readings.csv",
+            3,
+        ),
+        (
+            "dilatometer_reading",
+            {
+                "dilatometer_id": 50000001,
+                "reading_number": 3,
+                "depth_m": 3.0,
+                "p0_kpa": 140.0,
+            },
+            "/nzgd/record/1007/dilatometer/50000001/readings.csv",
+            2,
+        ),
+    ],
+    ids=["velocity profile", "dilatometer test"],
+)
+def test_a_download_with_a_missing_row_fails_with_a_sentence(
+    served_origin: str,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture,
+    table: str,
+    reading: dict,
+    path: str,
+    rows: int,
+):
+    # The folder holds one reading more than the app serves.
+    other = make_data_dir(tmp_path / "other")
+    with sqlite3.connect(other / "curated.db") as conn:
+        insert(conn, table, reading)
+    conn.close()
+    assert _failure(served_origin, other, capsys) == (
+        f"FAIL {path} has {rows} rows, expected {rows + 1}"
+    )
 
 
 def test_a_server_that_is_not_there_ends_in_one_sentence(

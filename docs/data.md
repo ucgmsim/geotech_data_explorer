@@ -1,8 +1,9 @@
 # The data behind the app
 
-The app shows geotechnical tests (cone penetration soundings and boreholes with
-standard penetration tests) on a map. It reads three SQLite databases made by
-the `geotech_extract` package. It never writes to them and never imports that
+The app shows geotechnical tests on a map: cone penetration soundings,
+boreholes with standard penetration tests (SPT), measured velocity profiles and
+flat dilatometer tests. It reads three SQLite databases made by the
+`geotech_extract` package. It never writes to them and never imports that
 package.
 
 ## The three files
@@ -11,7 +12,7 @@ Put the three files in one folder and name the folder in `GEOTECH_DATA_DIR`:
 
 | File | What it holds |
 | --- | --- |
-| `curated.db` | The records, soundings and their readings, boreholes, SPT tests and soil layers |
+| `curated.db` | The records; soundings, velocity profiles and dilatometer tests, with their readings; boreholes, with their SPT tests and soil layers |
 | `site_context.db` | Place names, and the values of the regional models at each record |
 | `vs30_estimates.db` | The Vs30 methods, what each test gave them, and the estimates |
 
@@ -29,18 +30,66 @@ To make the same check without starting the app, run
 python -m geotech_data_explorer.check_data /path/to/folder --render
 ```
 
-It prints one line with the build id and the number of tests on the map, and
-exits with 0. Without `--render` it checks the files only.
+It checks the files, then asks the app for the map and for the record page of
+the first sounding, the first borehole with an SPT test, the first velocity
+profile and the first dilatometer test. Data without a velocity profile or a
+dilatometer test is accepted. It prints one line with the build id, the number
+of soundings and boreholes on the map and the pages it asked for, and exits
+with 0. Without `--render` it checks the files only.
 
 ## What the map shows
 
 One row for each sounding and one for each borehole that has at least one SPT
 test, taken from records of NZGD.
 
+The map also shows each velocity profile and each dilatometer test of a record
+of NZGD, in two layers of their own: velocity profiles in green, dilatometer
+tests in dark blue. They have no Vs30 estimate. The page counts them on a line
+of their own, and the histogram leaves them out. Filters apply to them too: for
+example, `type_prefix == "DMT"` shows the dilatometer tests alone. Under "Tests
+to include", the choice "With a Vs30 estimate for the selected correlations"
+leaves them out.
+
+## Velocity profiles and dilatometer tests
+
+A velocity profile gives the speed of shear waves (S) or compression waves (P)
+at each depth, as the file of the investigation gives it. Its section on the
+record page shows its file, its number of readings, whether each reading covers
+a depth interval or one depth, and its least and greatest depth. Its plot draws
+velocity against depth. A reading over an interval is drawn as a step, and the
+line breaks where one interval does not end where the next begins. Where the
+file gives a lower and an upper bound for a reading, a horizontal bar shows
+them.
+
+A flat dilatometer test gives pressures read at each depth as a blade is pushed
+into the ground. Its section shows its file, its number of readings, its least
+and greatest depth, the membrane calibrations A and B, the groundwater depths,
+the pre-drill depth and the collapse depth, where the file gives them. Its plot
+has two panels: the corrected pressures p0, p1 and p2, and the readings A, B
+and C. A panel without any value says "Not given".
+
+Each section has a download of the test's readings.
+
+### Which investigation a test belongs to
+
+One file can hold the tests of several investigations. The column
+`sounding_match` says how a velocity profile or a dilatometer test was given to
+its record:
+
+- `matched`: its name in the file agrees with the name of the investigation;
+- `only`: it is the only one in its file;
+- `unmatched`: its file holds other tests too, and does not say which one is this
+  investigation's.
+
+The page shows these in words, under "Matched to this record". Above the table
+of an `unmatched` test it shows a caution: the test may belong to another
+investigation. Use such a test with care. The download has the column
+`sounding_match` too, so the caution goes with the numbers.
+
 ## The Vs30 rule
 
 Vs30 is the average shear-wave velocity over the top 30 m. It is estimated, not
-measured. For each test the map shows one value:
+measured. For each sounding and borehole the map shows one value:
 
 1. If the test's Vs profile reaches 30 m, the estimate called `direct`, which is
    the plain average of the profile, is used.
@@ -52,15 +101,20 @@ The Vs profile of a test comes from the correlation chosen for its kind (one
 for soundings, one for boreholes). Each test's own page lists every estimate and
 what it assumed, and the help page describes each method.
 
+No Vs30 is worked out from a measured velocity profile, and the Vs30 estimates
+of a record do not use it. The page of an S-wave profile says so below its plot.
+
 ## Field names
 
 Most fields of the filters and the map have the name of a column of the
 databases. Some are the app's own: `nzgd_id` (the number of the record in the
 NZGD), `record_name`, `type_prefix`, `gwl_residual`, `vs30`, `vs30_available`,
 `vs30_log_residual` and `vs30_ln_stddev`. `test_kind` and `test_id` name a
-sounding or a borehole as `vs30_estimates.db` does, and for a borehole
-`min_depth_m`, `max_depth_m` and `reading_count` are worked out from its SPT
-tests. The help page (`/query_help`) lists each field with its kind, its unit
+test; `test_kind` is `cpt`, `borehole`, `velocity_profile` or `dilatometer`. For
+a sounding or a borehole they are the names `vs30_estimates.db` uses. For a
+borehole `min_depth_m`, `max_depth_m` and `reading_count` are worked out from
+its SPT tests, and for a velocity profile or a dilatometer test from its
+readings. The help page (`/query_help`) lists each field with its kind, its unit
 and what it is. The old names of earlier versions are not accepted: this is a
 clean break.
 
@@ -76,7 +130,8 @@ wrote (`main_as_written`, `nval_as_written`, `reported_as_written`).
 
 Never shown, on a page or in a download: `source_sheet`, `source_location`,
 `source_column`, `termination_as_written`, `test_comment`, the findings of the
-checks, and the marks of the readers.
+checks, the marks of the readers, and the `test_name` and `push` of a
+dilatometer test.
 
 ## Addresses
 
@@ -88,6 +143,8 @@ are:
 - `/record/<nzgd id>/cpt/<cpt id>/readings.csv` the readings of a sounding
 - `/record/<nzgd id>/borehole/<borehole id>/spt_tests.csv` the SPT tests of a borehole
 - `/record/<nzgd id>/borehole/<borehole id>/soil_layers.csv` the soil layers of a borehole
+- `/record/<nzgd id>/velocity_profile/<velocity profile id>/readings.csv` the readings of a velocity profile
+- `/record/<nzgd id>/dilatometer/<dilatometer id>/readings.csv` the readings of a dilatometer test
 
 ## Downloads
 
@@ -108,11 +165,15 @@ licence.
 The tests do not use real data. `tests/builders.py` makes three small databases
 in a temporary folder with the same tables as the real ones: seven records
 (numbers 1001 to 1007), three soundings, three boreholes and their Vs30
-estimates, and a velocity profile and a dilatometer test, which the app does not
-show yet. Every test starts from the same made-up rows, and the tests state the
-values they expect. Each column whose text is never shown holds a made-up marker
-word, and one test asks for every page and every download and checks that no
-marker is in any of them. One more module, `tests/test_real_data.py`, checks the app
-against a folder of real databases when the environment variable
+estimates, three velocity profiles and two dilatometer tests. Record 1001 holds
+an S-wave profile read in intervals, beside its soundings. Record 1007 holds an
+S-wave profile and a P-wave profile read at single depths, and two dilatometer
+tests: one that gives the membrane calibrations and a groundwater depth, and
+one that gives neither. One profile and one dilatometer test of 1007 are
+`unmatched`. Every test starts from the same made-up rows, and the tests state
+the values they expect. Each column whose text is never shown holds a made-up
+marker word, and one test asks for every page and every download and checks
+that no marker is in any of them. One more module, `tests/test_real_data.py`,
+checks the app against a folder of real databases when the environment variable
 `GEOTECH_REAL_DATA_DIR` names it; otherwise it is skipped. It prints counts and
 timings only.

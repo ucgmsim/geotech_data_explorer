@@ -24,7 +24,66 @@ def test_the_pages_can_be_made(
     assert check_data.main([str(data_dir), "--render"]) == 0
     assert (
         capsys.readouterr().out.strip()
-        == f"ok: build {BUILD_ID}, 5 tests on the map, pages: /, /record/1001, /record/1002"
+        == f"ok: build {BUILD_ID}, 5 soundings and boreholes on the map, "
+        "pages: /, /record/1001, /record/1002, /record/1007"
+    )
+
+
+# Each emptying leaves the made-up data with fewer velocity profiles or
+# dilatometer tests, and the pages that the check then asks for.
+@pytest.mark.parametrize(
+    ("emptied", "pages"),
+    [
+        (
+            [
+                "DELETE FROM velocity_reading",
+                "DELETE FROM velocity_profile",
+                "DELETE FROM dilatometer_reading",
+                "DELETE FROM dilatometer",
+            ],
+            "/, /record/1001, /record/1002",
+        ),
+        # The first velocity profile is then on record 1007.
+        (
+            [
+                "DELETE FROM velocity_reading WHERE velocity_profile_id = 40000001",
+                "DELETE FROM velocity_profile WHERE velocity_profile_id = 40000001",
+                "DELETE FROM dilatometer_reading",
+                "DELETE FROM dilatometer",
+            ],
+            "/, /record/1001, /record/1002, /record/1007",
+        ),
+        (
+            ["DELETE FROM velocity_reading", "DELETE FROM velocity_profile"],
+            "/, /record/1001, /record/1002, /record/1007",
+        ),
+    ],
+    ids=["neither", "a velocity profile of 1007 only", "dilatometer tests only"],
+)
+def test_data_without_some_velocity_profiles_or_dilatometer_tests_is_accepted(
+    data_dir: Path,
+    capsys: pytest.CaptureFixture[str],
+    emptied: list[str],
+    pages: str,
+) -> None:
+    for sql in emptied:
+        _change(data_dir / "curated.db", sql)
+    assert check_data.main([str(data_dir), "--render"]) == 0
+    assert capsys.readouterr().out.strip() == (
+        f"ok: build {BUILD_ID}, 5 soundings and boreholes on the map, pages: {pages}"
+    )
+
+
+def test_a_page_of_a_dilatometer_test_that_fails_is_refused(
+    data_dir: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from geotech_data_explorer import queries
+
+    monkeypatch.setattr(queries, "dilatometer_readings", lambda *arguments: 1 / 0)
+    assert _refused(data_dir, capsys, "--render") == (
+        "refused: the page /record/1007 answered 500"
     )
 
 

@@ -28,9 +28,11 @@ It:
    `Removing the preview containers. The local image is retained; nothing was published or deployed.`
 
 The checks: the health address answers with FOLDER's build id; the map counts
-the tests and records that FOLDER holds, for each choice; the pages of a
-sounding and a borehole open; the three downloads have their headers and every
-row; the help page lists the Vs30 methods, and a bad filter is named; the
+the soundings and boreholes, the records, the velocity profiles and the
+dilatometer tests that FOLDER holds, for each choice; the pages of a sounding, a
+borehole, a velocity profile and a dilatometer test open at that test (the last
+two where FOLDER holds one); their downloads have their headers and every row;
+the help page lists the Vs30 methods, and a bad filter is named; the
 scripts and the stylesheet are served; GeoNet stations can be uploaded, shown
 and reset; the session cookie is kept to `/nzgd`; the map is compressed and has
 its security policy; `/nzgd` without a slash shows the map; and a request with

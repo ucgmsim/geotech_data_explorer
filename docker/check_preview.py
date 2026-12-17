@@ -4,9 +4,10 @@ Usage: python3 check_preview.py ORIGIN --data FOLDER [--app-only]
 
 ORIGIN is the local address of the preview, for example http://127.0.0.1:8058.
 FOLDER is the folder of the three databases that the preview reads. The checks
-work out from that folder what the pages must say (how many tests the map
-shows, which record to open, how many rows a download has), so they serve every
-build of the data and not one in particular.
+work out from that folder what the pages must say (how many tests of each kind
+the map shows, which records to open, how many rows a download has), so they
+serve every build of the data and not one in particular. Data without a
+velocity profile or a dilatometer test is checked without them.
 
 With --app-only the checks leave out what needs the proxy or the production
 settings: that the map's answer is compressed (the proxy does it), the
@@ -51,7 +52,7 @@ DEFAULT_CPT_CORRELATION = "andrus_2007_pleistocene"
 DEFAULT_SPT_CORRELATION = "brandenberg_2010"
 BOORE_METHODS = ("boore_2004", "boore_2011")
 
-# The first lines of the three downloads.
+# The first lines of the downloads.
 READINGS_HEADER = "nzgd_id,cpt_id,source_file,depth_m,qc_mpa,fs_mpa,u2_mpa"
 SPT_TESTS_HEADER = (
     "nzgd_id,borehole_id,spt_source_file,depth_m,n_value,refusal,main_drive_blows,"
@@ -61,6 +62,14 @@ SPT_TESTS_HEADER = (
 SOIL_LAYERS_HEADER = (
     "nzgd_id,borehole_id,soil_source_file,layer_number,top_depth_m,bottom_depth_m,"
     "soil_types,thickness_m"
+)
+VELOCITY_READINGS_HEADER = (
+    "nzgd_id,velocity_profile_id,source_file,wave_type,sounding_match,top_depth_m,"
+    "bottom_depth_m,depth_m,velocity_m_per_s,lower_bound_m_per_s,upper_bound_m_per_s"
+)
+DILATOMETER_READINGS_HEADER = (
+    "nzgd_id,dilatometer_id,source_file,sounding_match,depth_m,a_kpa,b_kpa,c_kpa,"
+    "p0_kpa,p1_kpa,p2_kpa"
 )
 
 PROXIED_HEADERS = {f"X-Preview-Proxied-Header-{i}": "x" * 1000 for i in range(6)}
@@ -83,10 +92,18 @@ class Expected:
     readings: int
     spt_tests: int
     soil_layers: int
+    velocity_profiles: int
+    dilatometers: int
+    # None where the folder holds no such test with readings.
+    velocity_profile: tuple[int, int] | None  # nzgd_id and velocity_profile_id
+    dilatometer: tuple[int, int] | None  # nzgd_id and dilatometer_id
+    velocity_readings: int  # 0 where velocity_profile is None
+    dilatometer_readings: int  # 0 where dilatometer is None
 
 
-# The tests of the map: every sounding, and every borehole with an SPT test, of
-# a record of NZGD.
+# The soundings and boreholes of the map: every sounding, and every borehole
+# with an SPT test, of a record of NZGD. The map counts its velocity profiles
+# and dilatometer tests apart from these.
 _TESTS_SQL = """
     SELECT 'cpt' AS kind, c.cpt_id AS id, r.record_id AS record_id
     FROM cpt c JOIN record r ON r.record_id = c.record_id
@@ -121,12 +138,22 @@ def _open(folder: Path) -> sqlite3.Connection:
     return conn
 
 
+def _count_of_nzgd(conn: sqlite3.Connection, table: str) -> int:
+    """Count the tests of ``table`` that are on a record of NZGD."""
+    sql = f"""
+        SELECT count(*) FROM {table} t JOIN record r ON r.record_id = t.record_id
+        WHERE r.source = 'nzgd'
+    """
+    return conn.execute(sql).fetchone()[0]
+
+
 def _first_test(
     conn: sqlite3.Connection, table: str, column: str, rows_table: str
-) -> tuple[int, int]:
+) -> tuple[int, int] | None:
     """Give (nzgd_id, id) of the test of ``table`` with the smallest id that
     has rows in ``rows_table`` (a download has something to count) and is on a
     record that is not merged into another (a merged record's page redirects).
+    Give None if there is no such test.
     """
     sql = f"""
         SELECT CAST(r.source_record_id AS INTEGER), t.{column}
@@ -136,9 +163,17 @@ def _first_test(
         ORDER BY t.{column} LIMIT 1
     """
     row = conn.execute(sql).fetchone()
-    if row is None:
+    return None if row is None else (row[0], row[1])
+
+
+def _first_needed_test(
+    conn: sqlite3.Connection, table: str, column: str, rows_table: str
+) -> tuple[int, int]:
+    """Give what ``_first_test`` gives, for a kind of test the folder must hold."""
+    found = _first_test(conn, table, column, rows_table)
+    if found is None:
         raise FolderError(f"The data folder has no {table} with rows to download.")
-    return row[0], row[1]
+    return found
 
 
 def expected(folder: Path) -> Expected:
@@ -160,12 +195,20 @@ def expected(folder: Path) -> Expected:
             ).fetchone()[0]
             for method in BOORE_METHODS
         }
-        sounding = _first_test(conn, "cpt", "cpt_id", "cpt_reading")
-        borehole = _first_test(conn, "borehole", "borehole_id", "spt_test")
+        sounding = _first_needed_test(conn, "cpt", "cpt_id", "cpt_reading")
+        borehole = _first_needed_test(conn, "borehole", "borehole_id", "spt_test")
+        velocity_profile = _first_test(
+            conn, "velocity_profile", "velocity_profile_id", "velocity_reading"
+        )
+        dilatometer = _first_test(
+            conn, "dilatometer", "dilatometer_id", "dilatometer_reading"
+        )
 
-        def count(table: str, column: str, test_id: int) -> int:
+        def count(table: str, column: str, test: tuple[int, int] | None) -> int:
+            if test is None:
+                return 0
             sql = f"SELECT count(*) FROM {table} WHERE {column} = ?"
-            return conn.execute(sql, (test_id,)).fetchone()[0]
+            return conn.execute(sql, (test[1],)).fetchone()[0]
 
         return Expected(
             build_id=build_id,
@@ -174,9 +217,19 @@ def expected(folder: Path) -> Expected:
             with_estimate=with_estimate,
             sounding=sounding,
             borehole=borehole,
-            readings=count("cpt_reading", "cpt_id", sounding[1]),
-            spt_tests=count("spt_test", "borehole_id", borehole[1]),
-            soil_layers=count("soil_layer", "borehole_id", borehole[1]),
+            readings=count("cpt_reading", "cpt_id", sounding),
+            spt_tests=count("spt_test", "borehole_id", borehole),
+            soil_layers=count("soil_layer", "borehole_id", borehole),
+            velocity_profiles=_count_of_nzgd(conn, "velocity_profile"),
+            dilatometers=_count_of_nzgd(conn, "dilatometer"),
+            velocity_profile=velocity_profile,
+            dilatometer=dilatometer,
+            velocity_readings=count(
+                "velocity_reading", "velocity_profile_id", velocity_profile
+            ),
+            dilatometer_readings=count(
+                "dilatometer_reading", "dilatometer_id", dilatometer
+            ),
         )
     finally:
         conn.close()
@@ -257,7 +310,8 @@ class Preview:
 
 
 def _shown_count(text: str) -> tuple[int, int] | None:
-    """Give (tests, records) of 'Showing N tests from M NZGD records'."""
+    """Give (soundings and boreholes, records) of 'Showing N soundings and
+    boreholes from M NZGD records'."""
     found = re.search(
         r"Showing (\d+) soundings and boreholes from (\d+) NZGD records", text
     )
@@ -267,6 +321,17 @@ def _shown_count(text: str) -> tuple[int, int] | None:
 def _with_estimate_shown(text: str) -> int | None:
     found = re.search(r"(\d+) with a Vs30 estimate", text)
     return int(found[1]) if found else None
+
+
+def _others_shown(text: str) -> tuple[int, int] | None:
+    """Give (velocity profiles, dilatometer tests) of 'Also shown, without a
+    Vs30 estimate: N velocity profiles and M dilatometer tests.'"""
+    found = re.search(
+        r"Also shown, without a Vs30 estimate: (\d+) velocity profiles? "
+        r"and (\d+) dilatometer tests?\.",
+        text,
+    )
+    return (int(found[1]), int(found[2])) if found else None
 
 
 def check_health(preview: Preview, want: Expected) -> None:
@@ -281,15 +346,35 @@ def check_health(preview: Preview, want: Expected) -> None:
 
 
 def check_map_counts(preview: Preview, want: Expected) -> None:
-    """The map says how many tests and records it has, for each choice."""
-    shown = _shown_count(preview.text("/nzgd/"))
-    _require(shown is not None, "the map says nothing of how many tests it shows")
+    """The map counts its tests of each kind and its records, for each choice."""
+    text = preview.text("/nzgd/")
+    shown = _shown_count(text)
     _require(
-        shown[0] == want.tests, f"the map shows {shown[0]} tests, expected {want.tests}"
+        shown is not None,
+        "the map says nothing of how many soundings and boreholes it shows",
+    )
+    _require(
+        shown[0] == want.tests,
+        f"the map shows {shown[0]} soundings and boreholes, expected {want.tests}",
     )
     _require(
         shown[1] == want.records,
         f"the map shows {shown[1]} NZGD records, expected {want.records}",
+    )
+    others = _others_shown(text)
+    _require(
+        others is not None,
+        "the map says nothing of how many velocity profiles and dilatometer tests "
+        "it shows",
+    )
+    _require(
+        others[0] == want.velocity_profiles,
+        f"the map shows {others[0]} velocity profiles, "
+        f"expected {want.velocity_profiles}",
+    )
+    _require(
+        others[1] == want.dilatometers,
+        f"the map shows {others[1]} dilatometer tests, expected {want.dilatometers}",
     )
     for method in BOORE_METHODS:
         suffix = "" if method == BOORE_METHODS[0] else f"?vs30_correlation={method}"
@@ -297,25 +382,30 @@ def check_map_counts(preview: Preview, want: Expected) -> None:
         shown = _with_estimate_shown(text)
         _require(
             shown == want.with_estimate[method],
-            f"the map with {method} shows {shown} tests with a Vs30 estimate, "
-            f"expected {want.with_estimate[method]}",
+            f"the map with {method} shows {shown} soundings and boreholes with a "
+            f"Vs30 estimate, expected {want.with_estimate[method]}",
         )
     text = preview.text("/nzgd/?vs30_availability=available")
     shown = _shown_count(text)
     _require(
         shown is not None and shown[0] == want.with_estimate["boore_2004"],
         f"the map of tests with an estimate shows "
-        f"{shown[0] if shown else 'no count of'} tests, "
+        f"{shown[0] if shown else 'no count of'} soundings and boreholes, "
         f"expected {want.with_estimate['boore_2004']}",
     )
 
 
 def check_record_pages(preview: Preview, want: Expected) -> None:
-    """The record pages of a sounding and a borehole open; unknown ones do not."""
-    for kind, (nzgd_id, test_id) in (
+    """The record page of a test of each kind opens at its section; unknown ones do not."""
+    for kind, test in (
         ("cpt", want.sounding),
         ("borehole", want.borehole),
+        ("velocity_profile", want.velocity_profile),
+        ("dilatometer", want.dilatometer),
     ):
+        if test is None:
+            continue
+        nzgd_id, test_id = test
         text = preview.text(f"/nzgd/record/{nzgd_id}")
         anchor = f'id="{kind}-{test_id}"'
         _require(anchor in text, f"the page of record {nzgd_id} has no {anchor}")
@@ -324,10 +414,10 @@ def check_record_pages(preview: Preview, want: Expected) -> None:
 
 
 def check_downloads(preview: Preview, want: Expected) -> None:
-    """The three downloads are CSV with the agreed header and every row."""
+    """The downloads are CSV with the agreed header and every row."""
     sounding_id, cpt_id = want.sounding
     borehole_id, bh_id = want.borehole
-    for path, header, rows in (
+    downloads = [
         (
             f"/nzgd/record/{sounding_id}/cpt/{cpt_id}/readings.csv",
             READINGS_HEADER,
@@ -343,7 +433,26 @@ def check_downloads(preview: Preview, want: Expected) -> None:
             SOIL_LAYERS_HEADER,
             want.soil_layers,
         ),
-    ):
+    ]
+    if want.velocity_profile is not None:
+        nzgd_id, profile_id = want.velocity_profile
+        downloads.append(
+            (
+                f"/nzgd/record/{nzgd_id}/velocity_profile/{profile_id}/readings.csv",
+                VELOCITY_READINGS_HEADER,
+                want.velocity_readings,
+            )
+        )
+    if want.dilatometer is not None:
+        nzgd_id, dilatometer_id = want.dilatometer
+        downloads.append(
+            (
+                f"/nzgd/record/{nzgd_id}/dilatometer/{dilatometer_id}/readings.csv",
+                DILATOMETER_READINGS_HEADER,
+                want.dilatometer_readings,
+            )
+        )
+    for path, header, rows in downloads:
         body, headers = preview.fetch(path)
         kind = headers.get_content_type()
         _require(kind == "text/csv", f"{path} is {kind}, expected text/csv")
@@ -457,7 +566,8 @@ def check_address_without_slash(preview: Preview, want: Expected) -> None:
     without = _shown_count(preview.text("/nzgd"))
     _require(
         without is not None and without == with_slash,
-        f"/nzgd shows {without} (tests, records), /nzgd/ shows {with_slash}",
+        f"/nzgd shows {without} (soundings and boreholes, records), "
+        f"/nzgd/ shows {with_slash}",
     )
 
 

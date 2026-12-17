@@ -2,8 +2,10 @@
 
 This is the web app of the NZGD map, <https://quakecoresoft.canterbury.ac.nz/nzgd>:
 it shows on a map the geotechnical tests of the
-[New Zealand Geotechnical Database (NZGD)](https://nzgd.org.nz/), with their
-Vs30 estimates, from three databases made by the package `geotech_extract`.
+[New Zealand Geotechnical Database (NZGD)](https://nzgd.org.nz/), from three
+databases made by the package `geotech_extract`. They are cone penetration
+soundings and boreholes with SPT tests, with their Vs30 estimates, and measured
+velocity profiles and flat dilatometer tests.
 It runs on the server Mantle as a Docker container, behind the public server 2p,
 as [docker/mantle/README.md](docker/mantle/README.md) describes.
 

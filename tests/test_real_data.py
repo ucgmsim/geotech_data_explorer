@@ -7,7 +7,9 @@ text column into an assert: work it out as a bool or a count on a line of its
 own and assert that.
 """
 
+import csv
 import html
+import io
 import os
 import sqlite3
 import subprocess
@@ -177,6 +179,53 @@ def test_the_map_page_shows_the_count(
     assert found, "the map page does not give the count of tests"
 
 
+# The kinds of test that the map shows beside the soundings and boreholes: for
+# each, its table, the table of its readings and the column of its id.
+OTHER_KINDS = {
+    "velocity_profile": ("velocity_profile", "velocity_reading", "velocity_profile_id"),
+    "dilatometer": ("dilatometer", "dilatometer_reading", "dilatometer_id"),
+}
+
+
+def _others_by_sql(conn: sqlite3.Connection) -> dict[str, int]:
+    """Count the velocity profiles and dilatometer tests of records of NZGD."""
+    return {
+        kind: _count(
+            conn,
+            f"""
+            SELECT count(*) FROM {table} t JOIN record r ON r.record_id = t.record_id
+            WHERE r.source = 'nzgd'
+            """,
+        )
+        for kind, (table, _readings, _column) in OTHER_KINDS.items()
+    }
+
+
+def test_the_other_tests_are_every_velocity_profile_and_dilatometer_test(
+    conn: sqlite3.Connection,
+) -> None:
+    others = queries.other_tests(conn)
+    by_frame = {kind: int((others["test_kind"] == kind).sum()) for kind in OTHER_KINDS}
+    by_sql = _others_by_sql(conn)
+    print(f"\nother tests: frame {by_frame}, sql {by_sql}")
+    agree = by_frame == by_sql and len(others) == sum(by_sql.values())
+    assert agree, "other_tests and SQL count different tests"
+
+
+def test_the_map_page_shows_the_count_of_the_other_tests(
+    conn: sqlite3.Connection, map_page: bytes
+) -> None:
+    counts = _others_by_sql(conn)
+    profiles, dilatometers = counts["velocity_profile"], counts["dilatometer"]
+    shown = (
+        "Also shown, without a Vs30 estimate: "
+        f"{profiles} velocity profile{'' if profiles == 1 else 's'} and "
+        f"{dilatometers} dilatometer test{'' if dilatometers == 1 else 's'}."
+    ).encode()
+    found = shown in map_page
+    assert found, "the map page does not give the counts of the other tests"
+
+
 def _first_record_with(conn: sqlite3.Connection, table: str) -> tuple[int, int, int]:
     """Give (nzgd_id, record_id, test id) of the first test of ``table`` that
     is on a record that is not merged into another."""
@@ -196,9 +245,7 @@ def _asked(client: FlaskClient, path: str) -> bytes:
     started = time.perf_counter()
     response = client.get(path)
     seconds = time.perf_counter() - started
-    kind = (
-        path.rsplit("/", 1)[-1] if "/cpt/" in path or "/borehole/" in path else "record"
-    )
+    kind = path.rsplit("/", 1)[-1] if path.endswith(".csv") else "record"
     print(f"\n{kind} page or download: status {response.status_code}, {seconds:.2f} s")
     status = response.status_code
     assert status == 200
@@ -285,6 +332,71 @@ def test_a_borehole_and_its_downloads(
     )
     _no_missing_words(page)
     assert len(spt) > 0 and len(layers) > 0
+
+
+# The velocity profiles and dilatometer tests to open. Each is the first, by
+# id, of the tests of its kind that have readings and are on a record of NZGD
+# that is not merged into another, among those whose readings meet a condition
+# (an SQL HAVING clause over the readings x), or the one with the most readings.
+OTHER_TESTS_TO_OPEN = {
+    "the velocity profile with the most readings": ("velocity_profile", "1", True),
+    "a velocity profile with bounds": (
+        "velocity_profile",
+        "max(x.lower_bound_m_per_s IS NOT NULL AND x.upper_bound_m_per_s IS NOT NULL)",
+        False,
+    ),
+    "a dilatometer test with A and B": (
+        "dilatometer",
+        "max(x.a_kpa IS NOT NULL AND x.b_kpa IS NOT NULL)",
+        False,
+    ),
+    "a dilatometer test without A and B": (
+        "dilatometer",
+        "NOT max(x.a_kpa IS NOT NULL OR x.b_kpa IS NOT NULL)",
+        False,
+    ),
+}
+
+
+def _other_test_to_open(
+    conn: sqlite3.Connection, kind: str, having: str, most_readings: bool
+) -> tuple[int, int, int] | None:
+    """Give (nzgd_id, test id, number of readings) of a test to open, or None."""
+    table, readings, column = OTHER_KINDS[kind]
+    order = f"count(*) DESC, t.{column}" if most_readings else f"t.{column}"
+    return conn.execute(
+        f"""
+        SELECT CAST(r.source_record_id AS INTEGER), t.{column}, count(*)
+        FROM {table} t
+        JOIN record r ON r.record_id = t.record_id
+        JOIN {readings} x ON x.{column} = t.{column}
+        WHERE r.source = 'nzgd' AND r.merged_into_record_id IS NULL
+        GROUP BY t.{column}
+        HAVING {having}
+        ORDER BY {order}
+        LIMIT 1
+        """
+    ).fetchone()
+
+
+@pytest.mark.parametrize("which", list(OTHER_TESTS_TO_OPEN))
+def test_a_velocity_profile_or_a_dilatometer_test_and_its_download(
+    conn: sqlite3.Connection, real_client: FlaskClient, which: str
+) -> None:
+    kind, having, most_readings = OTHER_TESTS_TO_OPEN[which]
+    found = _other_test_to_open(conn, kind, having, most_readings)
+    if found is None:
+        pytest.skip(f"the databases hold none of these: {which}")
+    nzgd_id, test_id, readings = found
+    print(f"\n{which}: {readings} readings")
+    page = _asked(real_client, f"/record/{nzgd_id}")
+    download = _asked(real_client, f"/record/{nzgd_id}/{kind}/{test_id}/readings.csv")
+    _no_missing_words(page)
+    has_section = f'id="{kind}-{test_id}"'.encode() in page
+    assert has_section, "the record page has no section of the test"
+    rows = len(list(csv.reader(io.StringIO(download.decode("utf-8"))))) - 1
+    print(f"download: {rows} rows")
+    assert rows == readings
 
 
 def test_the_check_command_renders_the_pages(folder: Path) -> None:
