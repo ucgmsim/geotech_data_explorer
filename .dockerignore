@@ -1,6 +1,7 @@
 **
 !pyproject.toml
 !readme.md
+!LICENSE
 !geotech_data_explorer/
 !geotech_data_explorer/**
 geotech_data_explorer/**/__pycache__/

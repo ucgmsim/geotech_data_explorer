@@ -2,9 +2,9 @@
 set -euo pipefail
 
 : "${SECRET_KEY:?Set SECRET_KEY when starting the container}"
-: "${NZGD_DATABASE_PATH:?Set NZGD_DATABASE_PATH when starting the container}"
-if [[ ! -r "$NZGD_DATABASE_PATH" ]]; then
-    echo "The configured database is not readable: $NZGD_DATABASE_PATH" >&2
+: "${GEOTECH_DATA_DIR:?Set GEOTECH_DATA_DIR when starting the container}"
+if [[ ! -d "$GEOTECH_DATA_DIR" || ! -r "$GEOTECH_DATA_DIR" ]]; then
+    echo "The configured data folder is not readable: $GEOTECH_DATA_DIR" >&2
     exit 1
 fi
 

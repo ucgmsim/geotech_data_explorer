@@ -12,7 +12,7 @@ RUN apt-get update \
 WORKDIR /src
 COPY docker/requirements.txt /src/docker/requirements.txt
 RUN python -m pip wheel --wheel-dir /wheels -r docker/requirements.txt
-COPY pyproject.toml readme.md /src/
+COPY pyproject.toml readme.md LICENSE /src/
 COPY geotech_data_explorer /src/geotech_data_explorer
 RUN python -m pip wheel --no-deps --wheel-dir /wheels .
 
@@ -20,14 +20,14 @@ FROM python:3.12-slim-bookworm
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
-    NZGD_DATABASE_PATH=/data/nzgd.db
+    GEOTECH_DATA_DIR=/data
 RUN apt-get update \
     && apt-get install -y --no-install-recommends nginx libpcre2-8-0 tini \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /wheels /wheels
 RUN python -m pip install --no-cache-dir --no-index --find-links=/wheels geotech_data_explorer uwsgi \
     && rm -rf /wheels \
-    && mkdir -p /data /usr/local/var/geotech_data_explorer-instance \
+    && mkdir -p /data /stations /usr/local/var/geotech_data_explorer-instance \
     && chown nobody:www-data /usr/local/var/geotech_data_explorer-instance
 
 COPY docker/nzgd.ini /nzgd.ini
@@ -37,7 +37,7 @@ COPY --chmod=755 docker/start.sh /start.sh
 # SECRET_KEY is required at runtime; it is never a build argument or image ENV.
 EXPOSE 80
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
-    CMD python -c "from urllib.request import urlopen; urlopen('http://127.0.0.1/nzgd/query_help', timeout=5).close()"
+    CMD python -c "from urllib.request import urlopen; import sys; sys.exit(urlopen('http://127.0.0.1/nzgd/health', timeout=5).status != 200)"
 
 ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["/start.sh"]

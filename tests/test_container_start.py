@@ -13,7 +13,10 @@ pytestmark = pytest.mark.skipif(
     os.name != "posix" or shutil.which("bash") is None,
     reason="The deployment supervisor requires a POSIX system and bash.",
 )
-START_SCRIPT = Path(__file__).resolve().parents[1] / "docker/start.sh"
+ROOT = Path(__file__).resolve().parents[1]
+START_SCRIPT = ROOT / "docker/start.sh"
+DOCKERFILE = ROOT / "docker/Dockerfile"
+DOCKERIGNORE = ROOT / ".dockerignore"
 
 
 @pytest.fixture
@@ -40,13 +43,13 @@ signal.pause()
         executable = tmp_path / name
         executable.write_text(stub)
         executable.chmod(0o755)
-    database = tmp_path / "readable.db"
-    database.touch()
+    data_folder = tmp_path / "data"
+    data_folder.mkdir()
     return {
         **os.environ,
         "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"],
         "SECRET_KEY": "local-supervisor-test-only",
-        "NZGD_DATABASE_PATH": str(database),
+        "GEOTECH_DATA_DIR": str(data_folder),
         "NZGD_SUPERVISOR_TEST_DIR": str(tmp_path),
     }
 
@@ -105,3 +108,59 @@ def test_container_termination_stops_both_servers(
         if process.poll() is None:
             os.killpg(process.pid, signal.SIGKILL)
             process.wait()
+
+
+def test_a_missing_data_folder_stops_the_start(
+    server_environment: dict[str, str], tmp_path: Path
+):
+    missing = tmp_path / "no_such_folder"
+    server_environment["GEOTECH_DATA_DIR"] = str(missing)
+    done = subprocess.run(
+        ["bash", str(START_SCRIPT)],
+        env=server_environment,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert done.returncode == 1
+    assert done.stderr == (f"The configured data folder is not readable: {missing}\n")
+    assert not (tmp_path / "nginx.pid").exists()
+    assert not (tmp_path / "uwsgi.pid").exists()
+
+
+def test_the_image_asks_the_health_address():
+    dockerfile = DOCKERFILE.read_text()
+    health_check = [line for line in dockerfile.splitlines() if "urlopen(" in line]
+    assert len(health_check) == 1
+    assert "http://127.0.0.1/nzgd/health" in health_check[0]
+    assert "!= 200" in health_check[0]
+    assert "NZGD_DATABASE_PATH" not in dockerfile
+
+
+def _copied_from_the_repository() -> list[str]:
+    """Give the sources of the COPY lines of the Dockerfile that copy from the
+    build folder (not those that copy from another stage)."""
+    sources = []
+    for line in DOCKERFILE.read_text().splitlines():
+        words = line.split()
+        if not words or words[0] != "COPY":
+            continue
+        arguments = [word for word in words[1:] if not word.startswith("--")]
+        if any(word.startswith("--from=") for word in words[1:]):
+            continue
+        sources.extend(arguments[:-1])
+    return sources
+
+
+def test_the_dockerignore_lets_in_everything_the_dockerfile_copies():
+    sources = _copied_from_the_repository()
+    assert "LICENSE" in sources
+    let_in = {
+        line[1:].rstrip("/")
+        for line in DOCKERIGNORE.read_text().splitlines()
+        if line.startswith("!")
+    }
+    for source in sources:
+        assert (ROOT / source).exists(), source
+        assert source.rstrip("/") in let_in, source
