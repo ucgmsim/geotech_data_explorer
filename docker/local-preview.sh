@@ -9,12 +9,11 @@ case "$(hostname -s)" in
         ;;
 esac
 usage() {
-    echo "Usage: bash docker/local-preview.sh /absolute/path/to/database.db [--keep] [--image sha256:IMAGE_ID]" >&2
+    echo "Usage: bash docker/local-preview.sh /absolute/path/to/data-folder [--keep] [--image sha256:IMAGE_ID]" >&2
     exit 2
 }
 (( $# >= 1 )) || usage
-preview_db=$(realpath -e -- "$1")
-[[ -f "$preview_db" && -r "$preview_db" ]] || { echo "Cannot read the database." >&2; exit 1; }
+preview_data="$1"
 shift
 preview_keep=""
 preview_image=""
@@ -33,6 +32,20 @@ while (( $# )); do
         *) usage ;;
     esac
 done
+preview_data_ok=1
+if [[ -d "$preview_data" ]]; then
+    preview_data=$(realpath -e -- "$preview_data")
+    for preview_file in curated.db site_context.db vs30_estimates.db; do
+        [[ -f "$preview_data/$preview_file" && -r "$preview_data/$preview_file" ]] || preview_data_ok=""
+    done
+else
+    preview_data_ok=""
+fi
+[[ -n "$preview_data_ok" ]] || {
+    echo "Cannot read curated.db, site_context.db and vs30_estimates.db in the data folder." >&2
+    exit 1
+}
+echo "Previewing the data folder: $preview_data"
 preview_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 
 # Explicitly use this workstation's Unix socket, regardless of Docker context
@@ -44,7 +57,7 @@ if ! "${preview_docker[@]}" version --format '{{.Server.Version}}' >/dev/null 2>
 fi
 
 if [[ -z "$preview_image" ]]; then
-    preview_tag="nzgd-map:preview-20260923"
+    preview_tag="nzgd-map:preview"
     "${preview_docker[@]}" build --tag "$preview_tag" --file "$preview_root/docker/Dockerfile" "$preview_root"
     preview_image=$("${preview_docker[@]}" image inspect --format '{{.Id}}' "$preview_tag")
 fi
@@ -93,7 +106,7 @@ preview_backend=$("${preview_docker[@]}" create --pull never \
     --name "nzgd-map-preview-$$-app" \
     --network "$preview_network" --network-alias nzgd-backend \
     --env-file "$preview_tmp/environment" \
-    --mount "type=bind,source=$preview_db,target=/data/nzgd.db,readonly" \
+    --mount "type=bind,source=$preview_data,target=/data,readonly" \
     --mount "type=bind,source=$preview_tmp/config.py,target=/usr/local/var/geotech_data_explorer-instance/config.py,readonly" \
     "$preview_image")
 "${preview_docker[@]}" start "$preview_backend" >/dev/null
@@ -120,7 +133,7 @@ preview_proxy=$("${preview_docker[@]}" create --pull never \
 preview_address=$("${preview_docker[@]}" port "$preview_proxy" 80/tcp)
 [[ "$preview_address" =~ ^127\.0\.0\.1:[0-9]+$ ]] || { echo "Unexpected preview address: $preview_address" >&2; exit 1; }
 preview_origin="http://$preview_address"
-python3 "$preview_root/docker/check_preview.py" "$preview_origin"
+python3 "$preview_root/docker/check_preview.py" "$preview_origin" --data "$preview_data"
 
 if [[ "$preview_keep" == --keep ]]; then
     echo "Private preview: $preview_origin/nzgd"

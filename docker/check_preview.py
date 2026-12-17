@@ -1,19 +1,174 @@
-"""Exercise the July 2026 database through the container and the 2p proxy replica."""
+"""Check a running preview of the app against the databases it was given.
+
+Usage: python3 check_preview.py ORIGIN --data FOLDER [--app-only]
+
+ORIGIN is the local address of the preview, for example http://127.0.0.1:8058.
+FOLDER is the folder of the three databases that the preview reads. The checks
+work out from that folder what the pages must say (how many tests the map
+shows, which record to open, how many rows a download has), so they serve every
+build of the data and not one in particular.
+
+With --app-only the checks leave out what needs the proxy or the production
+settings: that the map's answer is compressed (the proxy does it), the
+Content-Security-Policy header (the proxy sets it) and the request with several
+KB of headers (it tests the proxy and the server behind it). The app must still
+have been given the session cookie settings of the preview, as the checks of
+the session look at them.
+
+This file uses nothing but the standard library, so that it runs with the
+system's python3 and does not repeat a mistake of the app.
+"""
 
 import argparse
 import csv
 import gzip
 import io
+import json
 import re
+import sqlite3
+import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
+from dataclasses import dataclass
 from http.cookiejar import CookieJar
+from pathlib import Path
+
+# Docker can return before the proxy has opened its listening socket, so the
+# first request is tried this many times, this many seconds apart.
+WAIT_TRIES = 30
+WAIT_SECONDS = 1
+
+# The correlations the map starts with (spec 5.3).
+DEFAULT_CPT_CORRELATION = "andrus_2007_pleistocene"
+DEFAULT_SPT_CORRELATION = "brandenberg_2010"
+BOORE_METHODS = ("boore_2004", "boore_2011")
+
+# The first lines of the three downloads.
+READINGS_HEADER = "nzgd_id,cpt_id,source_file,depth_m,qc_mpa,fs_mpa,u2_mpa"
+SPT_TESTS_HEADER = (
+    "nzgd_id,borehole_id,spt_source_file,depth_m,n_value,refusal,main_drive_blows,"
+    "main_drive_penetration_mm,main_as_written,nval_as_written,reported_as_written,"
+    "hammer_efficiency_percent"
+)
+SOIL_LAYERS_HEADER = (
+    "nzgd_id,borehole_id,soil_source_file,layer_number,top_depth_m,bottom_depth_m,"
+    "soil_types,thickness_m"
+)
+
+PROXIED_HEADERS = {f"X-Preview-Proxied-Header-{i}": "x" * 1000 for i in range(6)}
+
+
+@dataclass(frozen=True)
+class Expected:
+    """What the pages of the app must say about one folder of databases."""
+
+    build_id: str
+    tests: int
+    records: int
+    with_estimate: dict[str, int]  # by Boore method
+    sounding: tuple[int, int]  # nzgd_id and cpt_id
+    borehole: tuple[int, int]  # nzgd_id and borehole_id
+    readings: int
+    spt_tests: int
+    soil_layers: int
+
+
+# The tests of the map: every sounding, and every borehole with an SPT test, of
+# a record of NZGD.
+_TESTS_SQL = """
+    SELECT 'cpt' AS kind, c.cpt_id AS id, r.record_id AS record_id
+    FROM cpt c JOIN record r ON r.record_id = c.record_id
+    WHERE r.source = 'nzgd'
+    UNION ALL
+    SELECT 'borehole', b.borehole_id, r.record_id
+    FROM borehole b JOIN record r ON r.record_id = b.record_id
+    WHERE r.source = 'nzgd'
+      AND EXISTS (SELECT 1 FROM spt_test s WHERE s.borehole_id = b.borehole_id)
+"""
+
+# A test has a Vs30 where its `direct` estimate or the chosen Boore method's
+# estimate of the chosen correlation was made.
+_WITH_ESTIMATE_SQL = f"""
+    SELECT count(*) FROM ({_TESTS_SQL}) t
+    WHERE EXISTS (
+        SELECT 1 FROM vs30.vs30_estimate e
+        WHERE e.test_kind = t.kind AND e.test_id = t.id
+          AND e.outcome = 'estimated' AND e.vs30_m_per_s > 0
+          AND e.vs_method = CASE t.kind WHEN 'cpt' THEN ? ELSE ? END
+          AND e.vs30_method IN ('direct', ?))
+"""
+
+
+def _open(folder: Path) -> sqlite3.Connection:
+    """Open curated.db read-only, with the Vs30 estimates attached to it."""
+    conn = sqlite3.connect(f"file:{folder / 'curated.db'}?mode=ro", uri=True)
+    conn.execute(
+        "ATTACH DATABASE ? AS vs30",
+        (f"file:{folder / 'vs30_estimates.db'}?mode=ro",),
+    )
+    return conn
+
+
+def _first_test(conn: sqlite3.Connection, table: str, column: str) -> tuple[int, int]:
+    """Give (nzgd_id, id) of the test of ``table`` with the smallest id that is
+    on a record that is not merged into another (a merged record's page
+    redirects)."""
+    sql = f"""
+        SELECT CAST(r.source_record_id AS INTEGER), t.{column}
+        FROM {table} t JOIN record r ON r.record_id = t.record_id
+        WHERE r.source = 'nzgd' AND r.merged_into_record_id IS NULL
+        {"AND EXISTS (SELECT 1 FROM spt_test s WHERE s.borehole_id = t.borehole_id)" if table == "borehole" else ""}
+        ORDER BY t.{column} LIMIT 1
+    """
+    row = conn.execute(sql).fetchone()
+    if row is None:
+        raise SystemExit(f"The data folder has no {table} to open a page of.")
+    return row[0], row[1]
+
+
+def expected(folder: Path) -> Expected:
+    """Work out from the databases in ``folder`` what the pages must say."""
+    conn = _open(folder)
+    try:
+        (build_id,) = conn.execute("SELECT build_id FROM build_info").fetchone()
+        (tests,) = conn.execute(f"SELECT count(*) FROM ({_TESTS_SQL})").fetchone()
+        (records,) = conn.execute(
+            f"SELECT count(DISTINCT record_id) FROM ({_TESTS_SQL})"
+        ).fetchone()
+        with_estimate = {
+            method: conn.execute(
+                _WITH_ESTIMATE_SQL,
+                (DEFAULT_CPT_CORRELATION, DEFAULT_SPT_CORRELATION, method),
+            ).fetchone()[0]
+            for method in BOORE_METHODS
+        }
+        sounding = _first_test(conn, "cpt", "cpt_id")
+        borehole = _first_test(conn, "borehole", "borehole_id")
+
+        def count(table: str, column: str, test_id: int) -> int:
+            sql = f"SELECT count(*) FROM {table} WHERE {column} = ?"
+            return conn.execute(sql, (test_id,)).fetchone()[0]
+
+        return Expected(
+            build_id=build_id,
+            tests=tests,
+            records=records,
+            with_estimate=with_estimate,
+            sounding=sounding,
+            borehole=borehole,
+            readings=count("cpt_reading", "cpt_id", sounding[1]),
+            spt_tests=count("spt_test", "borehole_id", borehole[1]),
+            soil_layers=count("soil_layer", "borehole_id", borehole[1]),
+        )
+    finally:
+        conn.close()
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
-    """Inspect redirects instead of hiding incorrect upstream hostnames."""
+    """Inspect redirects instead of following them."""
 
     def redirect_request(
         self,
@@ -28,126 +183,191 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return
 
 
-def check_preview(origin: str):
-    """Verify prefix routing, data, assets, compression and session redirects."""
-    address = urllib.parse.urlsplit(origin)
-    if address.scheme != "http" or address.hostname not in {
-        "localhost",
-        "127.0.0.1",
-        "::1",
-    }:
-        raise ValueError("Run preview checks against a local HTTP origin only.")
-    cookies = CookieJar()
-    client = urllib.request.build_opener(
-        urllib.request.ProxyHandler({}),
-        urllib.request.HTTPCookieProcessor(cookies),
-        NoRedirect(),
-    )
+def _require(condition: bool, sentence: str) -> None:
+    """Fail the check with ``sentence`` unless ``condition`` holds."""
+    if not condition:
+        raise AssertionError(sentence)
+
+
+class Preview:
+    """The preview at one origin, asked with a client that keeps its cookies."""
+
+    def __init__(self, origin: str) -> None:
+        """Make a client for the preview at ``origin``."""
+        self.origin = origin.rstrip("/")
+        self.cookies = CookieJar()
+        self.client = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}),
+            urllib.request.HTTPCookieProcessor(self.cookies),
+            NoRedirect(),
+        )
 
     def fetch(
+        self,
         path: str,
         *,
-        expected: int = 200,
+        status: int = 200,
         form: dict | None = None,
         body: bytes | None = None,
         headers: dict | None = None,
-    ):
+        decompress: bool = True,
+    ) -> tuple[bytes, object]:
+        """Ask for ``path``; fail unless the answer has ``status``.
+
+        Give the (decoded) body and the headers of the answer.
+        """
         data = urllib.parse.urlencode(form).encode() if form is not None else body
         request = urllib.request.Request(
-            origin.rstrip("/") + path,
+            self.origin + path,
             data=data,
             headers={"Accept-Encoding": "gzip", **(headers or {})},
         )
         try:
-            response = client.open(request, timeout=60)
+            response = self.client.open(request, timeout=60)
         except urllib.error.HTTPError as error:
             response = error
         with response:
-            assert response.status == expected, (path, response.status, expected)
-            body = response.read()
-            wire_size = len(body)
-            if response.headers.get("Content-Encoding") == "gzip":
-                body = gzip.decompress(body)
-            print(f"PASS {response.status} {path} ({wire_size:,} response bytes)")
-            return body, response.headers
+            content = response.read()
+            _require(
+                response.status == status,
+                f"{path} answered {response.status}, expected {status}",
+            )
+            if decompress and response.headers.get("Content-Encoding") == "gzip":
+                content = gzip.decompress(content)
+            return content, response.headers
 
-    # Docker can return before the new proxy has opened its listening socket.
-    for attempt in range(30):
-        try:
-            fetch("/nzgd/query_help")
-            break
-        except urllib.error.URLError:
-            if attempt == 29:
-                raise
-            time.sleep(1)
+    def text(self, path: str, **options: object) -> str:
+        """Give the body of the answer to ``path`` as text."""
+        return self.fetch(path, **options)[0].decode()
 
-    page, headers = fetch("/nzgd")
-    text = page.decode()
-    assert "Showing 65801 reports from 58659 NZGD records" in text
-    assert headers.get("Content-Encoding") == "gzip", "Full map was not compressed"
-    assert "script-src" in headers.get("Content-Security-Policy", "")
-    assert 'hx-get="/nzgd/validate"' in text
-    page, _ = fetch("/nzgd/?vs30_availability=available")
-    assert b"Showing 36342 reports" in page
-    page, _ = fetch("/nzgd/?vs30_availability=unavailable")
-    assert b"Showing 29459 reports" in page
 
-    javascript = re.search(r'src="(/nzgd/assets/plotly-[^\"]+\.js)"', text)
-    assert javascript is not None
-    for path in [
-        javascript[1],
-        "/nzgd/static/htmx.min.js.gz",
-        "/nzgd/static/styles.css",
-    ]:
-        body, _ = fetch(path)
-        assert body
+def _shown_count(text: str) -> tuple[int, int] | None:
+    """Give (tests, records) of 'Showing N tests from M NZGD records'."""
+    found = re.search(r"Showing (\d+) tests from (\d+) NZGD records", text)
+    return (int(found[1]), int(found[2])) if found else None
 
-    for kind, record_name, record_id in [("cpt", "CPT_3", 3), ("spt", "BH_2307", 2307)]:
-        body, _ = fetch(f"/nzgd/{kind}/{record_name}")
-        detail = body.decode()
-        assert detail.count('class="report-section"') == 2
-        download = re.search(
-            rf'href="(/nzgd/{kind}/{record_name}/reports/(\d+)/data\.csv)"', detail
-        )
-        assert download is not None
-        body, headers = fetch(download[1])
-        assert "attachment" in headers.get("Content-Disposition", "")
-        rows = list(csv.DictReader(io.StringIO(body.decode())))
-        assert rows
-        assert {int(row["nzgd_id"]) for row in rows} == {record_id}
-        assert {int(row[f"{kind}_id"]) for row in rows} == {int(download[2])}
-        required = {"depth_m", "source_file"}
-        required |= (
-            {"qc_MPa", "fs_MPa", "u2_MPa"}
-            if kind == "cpt"
-            else {
-                "ISPT_MAIN",
-                "ISPT_NVAL",
-                "ISPT_REP",
-                "number_of_blows",
-                "n_value_source",
-            }
-        )
-        assert required <= rows[0].keys()
 
-    body, _ = fetch("/nzgd/validate?query=unknown_field%3E0")
-    assert b"Unknown field" in body
-    # Browser requests forwarded by reverse proxies can carry several KB of
-    # headers. These, plus a submitted query, must fit uWSGI's request buffer.
-    proxied = {f"X-Preview-Proxied-Header-{index}": "x" * 1000 for index in range(6)}
-    body, _ = fetch("/nzgd/validate?query=deepest_depth%20%3E%203", headers=proxied)
-    assert body == b""
-    page, _ = fetch(
-        "/nzgd/?query=deepest_depth+%3E+3&vs30_availability=all"
-        "&vs30_correlation=boore_2004&spt_vs_correlation=brandenberg_2010"
-        "&cpt_vs_correlation=andrus_2007_pleistocene&colour_by=vs30"
-        "&hist_by=vs30_log_residual",
-        headers=proxied,
+def _with_estimate_shown(text: str) -> int | None:
+    found = re.search(r"(\d+) with a Vs30 estimate", text)
+    return int(found[1]) if found else None
+
+
+def check_health(preview: Preview, want: Expected) -> None:
+    """/nzgd/health answers the build id of the data."""
+    build_id = json.loads(preview.text("/nzgd/health")).get("build_id")
+    _require(
+        build_id == want.build_id,
+        f"the preview reads build {build_id}, the data folder is build {want.build_id}",
     )
-    assert b"Showing 62807 reports from 56073 NZGD records" in page
-    selection = "/nzgd/?query=nzgd_id%3D%3D3&vs30_availability=all"
-    # The app's unprivileged user stores uploads in the instance folder; the
-    # session reads one back for the overlay, and reset removes it.
+
+
+def check_map_counts(preview: Preview, want: Expected) -> None:
+    """The map says how many tests and records it has, for each choice."""
+    shown = _shown_count(preview.text("/nzgd/"))
+    _require(shown is not None, "the map says nothing of how many tests it shows")
+    _require(
+        shown[0] == want.tests, f"the map shows {shown[0]} tests, expected {want.tests}"
+    )
+    _require(
+        shown[1] == want.records,
+        f"the map shows {shown[1]} NZGD records, expected {want.records}",
+    )
+    for method in BOORE_METHODS:
+        suffix = "" if method == BOORE_METHODS[0] else f"?vs30_correlation={method}"
+        text = preview.text("/nzgd/" + suffix)
+        shown = _with_estimate_shown(text)
+        _require(
+            shown == want.with_estimate[method],
+            f"the map with {method} shows {shown} tests with a Vs30 estimate, "
+            f"expected {want.with_estimate[method]}",
+        )
+    text = preview.text("/nzgd/?vs30_availability=available")
+    shown = _shown_count(text)
+    _require(
+        shown is not None and shown[0] == want.with_estimate["boore_2004"],
+        f"the map of tests with an estimate shows "
+        f"{shown[0] if shown else 'no count of'} tests, "
+        f"expected {want.with_estimate['boore_2004']}",
+    )
+
+
+def check_record_pages(preview: Preview, want: Expected) -> None:
+    """The record pages of a sounding and a borehole open; unknown ones do not."""
+    for kind, (nzgd_id, test_id) in (
+        ("cpt", want.sounding),
+        ("borehole", want.borehole),
+    ):
+        text = preview.text(f"/nzgd/record/{nzgd_id}")
+        anchor = f'id="{kind}-{test_id}"'
+        _require(anchor in text, f"the page of record {nzgd_id} has no {anchor}")
+    preview.fetch("/nzgd/record/999999999", status=404)
+    preview.fetch("/nzgd/cpt/CPT_1", status=404)
+
+
+def check_downloads(preview: Preview, want: Expected) -> None:
+    """The three downloads are CSV with the agreed header and every row."""
+    sounding_id, cpt_id = want.sounding
+    borehole_id, bh_id = want.borehole
+    for path, header, rows in (
+        (
+            f"/nzgd/record/{sounding_id}/cpt/{cpt_id}/readings.csv",
+            READINGS_HEADER,
+            want.readings,
+        ),
+        (
+            f"/nzgd/record/{borehole_id}/borehole/{bh_id}/spt_tests.csv",
+            SPT_TESTS_HEADER,
+            want.spt_tests,
+        ),
+        (
+            f"/nzgd/record/{borehole_id}/borehole/{bh_id}/soil_layers.csv",
+            SOIL_LAYERS_HEADER,
+            want.soil_layers,
+        ),
+    ):
+        body, headers = preview.fetch(path)
+        kind = headers.get_content_type()
+        _require(kind == "text/csv", f"{path} is {kind}, expected text/csv")
+        lines = body.decode().splitlines()
+        _require(
+            lines[:1] == [header],
+            f"{path} starts with {lines[:1]}, expected {[header]}",
+        )
+        got = len(list(csv.reader(io.StringIO(body.decode())))) - 1
+        _require(got == rows, f"{path} has {got} rows, expected {rows}")
+
+
+def check_help_and_validation(preview: Preview, want: Expected) -> None:
+    """The help page has the Vs30 methods; the filter check names a bad field."""
+    text = preview.text("/nzgd/query_help")
+    _require('id="vs30-methods"' in text, 'the help page has no id="vs30-methods"')
+    text = preview.text("/nzgd/validate?query=nope%20%3E%201")
+    _require(
+        "Unknown field: nope" in text,
+        "the filter check does not say 'Unknown field: nope'",
+    )
+
+
+def check_assets(preview: Preview, want: Expected) -> None:
+    """The scripts and styles are served; the almond stylesheet is pinned."""
+    page = preview.text("/nzgd/")
+    plotly = re.search(r'src="(/nzgd/assets/plotly-[^"]+\.js)"', page)
+    _require(plotly is not None, "the map page has no link to the Plotly script")
+    for path in (plotly[1], "/nzgd/static/htmx.min.js.gz", "/nzgd/static/styles.css"):
+        body, _ = preview.fetch(path)
+        _require(len(body) > 0, f"{path} is empty")
+    almond = re.search(r"<link[^>]*almond[^>]*>", page)
+    _require(almond is not None, "the map page has no link to the almond stylesheet")
+    _require(
+        'integrity="sha384-' in almond[0] and 'crossorigin="anonymous"' in almond[0],
+        "the link to the almond stylesheet has no integrity and crossorigin",
+    )
+
+
+def check_geonet_session(preview: Preview, want: Expected) -> None:
+    """Upload, toggle and reset of the GeoNet stations keep to the session."""
+    nzgd_id = want.sounding[0]
+    selection = f"/nzgd/?query=nzgd_id%3D%3D{nzgd_id}&vs30_availability=all"
     boundary = "nzgd-preview-upload"
     upload = (
         f"--{boundary}\r\n"
@@ -159,36 +379,138 @@ def check_preview(origin: str):
         "172.6 -43.5 PREVIEW_UPLOADED_STATION\n\r\n"
         f"--{boundary}--\r\n"
     ).encode()
-    _, headers = fetch(
+    _, headers = preview.fetch(
         "/nzgd/upload_geonet",
-        expected=302,
+        status=302,
         body=upload,
         headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
     )
-    assert headers["Location"] == selection
-    body, _ = fetch(selection)
-    assert b'"PREVIEW_UPLOADED_STATION"' in body
-    _, headers = fetch(
-        "/nzgd/clear_geonet", expected=302, form={"return_to": selection}
+    _require(
+        headers["Location"] == selection,
+        f"the upload went to {headers['Location']}, expected {selection}",
     )
-    assert headers["Location"] == selection
-    body, _ = fetch(selection)
-    assert b"PREVIEW_UPLOADED_STATION" not in body
-    _, headers = fetch(
-        "/nzgd/toggle_geonet_visibility", expected=302, form={"return_to": selection}
+    _require(
+        "PREVIEW_UPLOADED_STATION" in preview.text(selection),
+        "the uploaded station is not on the map",
     )
-    assert headers["Location"] == selection
-    assert any(
-        cookie.name == "nzgd_session" and cookie.path == "/nzgd" for cookie in cookies
+    _, headers = preview.fetch(
+        "/nzgd/clear_geonet", status=302, form={"return_to": selection}
     )
-    body, _ = fetch(selection)
-    assert b"SHOW GEONET STATIONS" in body
-    print("Preview checks passed, including the existing 2p path rewrite.")
+    _require(headers["Location"] == selection, "the reset did not return to the map")
+    _require(
+        "PREVIEW_UPLOADED_STATION" not in preview.text(selection),
+        "the uploaded station is still on the map after the reset",
+    )
+    _, headers = preview.fetch(
+        "/nzgd/toggle_geonet_visibility", status=302, form={"return_to": selection}
+    )
+    _require(headers["Location"] == selection, "the toggle did not return to the map")
+    _require(
+        "SHOW GEONET STATIONS" in preview.text(selection),
+        "the stations are not hidden after the toggle",
+    )
+
+
+def check_session_cookie(preview: Preview, want: Expected) -> None:
+    """The session cookie is named nzgd_session and kept to /nzgd."""
+    cookies = [(c.name, c.path) for c in preview.cookies]
+    _require(
+        ("nzgd_session", "/nzgd") in cookies,
+        f"no session cookie nzgd_session on /nzgd, the cookies are {cookies}",
+    )
+
+
+def check_compression(preview: Preview, want: Expected) -> None:
+    """The map is compressed when gzip is asked for, and sets its security policy."""
+    _, headers = preview.fetch("/nzgd/", decompress=False)
+    encoding = headers.get("Content-Encoding")
+    _require(encoding == "gzip", f"the map was sent with encoding {encoding}, not gzip")
+    policy = headers.get("Content-Security-Policy", "")
+    _require(
+        "script-src" in policy,
+        "the map has no script-src in its Content-Security-Policy",
+    )
+
+
+def check_many_headers(preview: Preview, want: Expected) -> None:
+    """A request with several KB of headers is answered as one without them."""
+    path = "/nzgd/?query=max_depth_m+%3E+3&vs30_availability=all"
+    plain = _shown_count(preview.text(path))
+    loaded = _shown_count(preview.text(path, headers=PROXIED_HEADERS))
+    _require(
+        plain is not None and plain == loaded,
+        f"with many headers the map shows {loaded}, without them {plain}",
+    )
+    preview.fetch("/nzgd/validate?query=max_depth_m%20%3E%203", headers=PROXIED_HEADERS)
+
+
+Check = Callable[[Preview, Expected], None]
+# Each check, and whether it needs the proxy or the production settings.
+CHECKS: list[tuple[Check, bool]] = [
+    (check_health, False),
+    (check_map_counts, False),
+    (check_record_pages, False),
+    (check_downloads, False),
+    (check_help_and_validation, False),
+    (check_assets, False),
+    (check_geonet_session, False),
+    (check_session_cookie, False),
+    (check_compression, True),
+    (check_many_headers, True),
+]
+
+
+def _wait_for_server(preview: Preview) -> None:
+    """Ask the help page until the server answers, as the proxy may be late."""
+    for attempt in range(WAIT_TRIES):
+        try:
+            preview.fetch("/nzgd/query_help")
+            return
+        except urllib.error.URLError:
+            if attempt == WAIT_TRIES - 1:
+                raise
+            time.sleep(WAIT_SECONDS)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the checks; give 0 if all pass, else print the first failure and give 1."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("origin", help="local origin, e.g. http://127.0.0.1:8058")
+    parser.add_argument("--data", required=True, type=Path, help="the data folder")
+    parser.add_argument(
+        "--app-only", action="store_true", help="leave out what needs the proxy"
+    )
+    args = parser.parse_args(argv)
+
+    address = urllib.parse.urlsplit(args.origin)
+    if address.scheme != "http" or address.hostname not in {
+        "localhost",
+        "127.0.0.1",
+        "::1",
+    }:
+        print("Run preview checks against a local HTTP origin only.", file=sys.stderr)
+        return 1
+    want = expected(args.data)
+    preview = Preview(args.origin)
+    try:
+        _wait_for_server(preview)
+        for check, needs_proxy in CHECKS:
+            if needs_proxy and args.app_only:
+                continue
+            check(preview, want)
+            print(f"PASS {check.__doc__}")
+    except urllib.error.URLError as error:
+        print(
+            f"Cannot reach the preview at {args.origin}: {error.reason}",
+            file=sys.stderr,
+        )
+        return 1
+    except AssertionError as error:
+        print(f"FAIL {error}", file=sys.stderr)
+        return 1
+    print(f"All preview checks passed for build {want.build_id}.")
+    return 0
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "origin", help="Local preview origin, e.g. http://127.0.0.1:8058"
-    )
-    check_preview(parser.parse_args().origin)
+    sys.exit(main())

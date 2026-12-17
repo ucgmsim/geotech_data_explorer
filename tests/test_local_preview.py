@@ -94,14 +94,18 @@ if sys.argv[1].endswith('/docker/check_preview.py'):
     path = Path(os.environ['NZGD_PREVIEW_TEST_STATE'])
     state = json.loads(path.read_text())
     state['checked_origins'].append(sys.argv[2])
+    assert sys.argv[3] == '--data'
+    state['checked_data'].append(sys.argv[4])
     path.write_text(json.dumps(state))
 else:
     os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
 """
     )
     python.chmod(0o755)
-    database = tmp_path / "database.db"
-    database.touch()
+    data_folder = tmp_path / "data"
+    data_folder.mkdir()
+    for name in ("curated.db", "site_context.db", "vs30_estimates.db"):
+        (data_folder / name).touch()
     state_path = tmp_path / "state.json"
 
     def invoke(*options: str, **overrides):
@@ -112,11 +116,12 @@ else:
             "containers": {"older-preview": {"port": 8058}},
             "network": None,
             "checked_origins": [],
+            "checked_data": [],
             **overrides,
         }
         state_path.write_text(json.dumps(state))
         result = subprocess.run(
-            ["bash", str(PREVIEW), str(database), *options],
+            ["bash", str(PREVIEW), str(data_folder), *options],
             env={
                 **os.environ,
                 "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"],
@@ -130,6 +135,7 @@ else:
         )
         return result, json.loads(state_path.read_text())
 
+    invoke.data_folder = data_folder
     return invoke
 
 
@@ -143,6 +149,10 @@ def test_existing_image_uses_free_loopback_port_and_preserves_old_preview(
     assert not any(call[0] == "build" for call in state["calls"])
     creates = [call for call in state["calls"] if call[0] == "create"]
     assert len(creates) == 2
+    folder = preview_stub.data_folder.resolve()
+    assert f"Previewing the data folder: {folder}" in result.stdout
+    assert f"type=bind,source={folder},target=/data,readonly" in creates[0]
+    assert state["checked_data"] == [str(folder)]
     assert all(IMAGE in call for call in creates)
     assert all(call[call.index("--pull") + 1] == "never" for call in creates)
     assert state["containers"] == {"older-preview": {"port": 8058}}
@@ -176,6 +186,23 @@ def test_non_loopback_address_is_not_used_for_checks(preview_stub: Callable):
     assert not state["checked_origins"]
     assert state["containers"] == {"older-preview": {"port": 8058}}
     assert state["network"] is None
+
+
+@pytest.mark.parametrize(
+    "missing", ["curated.db", "site_context.db", "vs30_estimates.db"]
+)
+def test_a_folder_without_the_three_databases_is_refused_before_docker(
+    preview_stub: Callable, missing: str
+):
+    (preview_stub.data_folder / missing).unlink()
+    result, state = preview_stub("--image", IMAGE)
+    assert result.returncode == 1
+    assert result.stderr == (
+        "Cannot read curated.db, site_context.db and vs30_estimates.db "
+        "in the data folder.\n"
+    )
+    assert not state["calls"]
+    assert not state["checked_origins"]
 
 
 @pytest.mark.parametrize("options", [("--image",), ("--image", "latest")])
