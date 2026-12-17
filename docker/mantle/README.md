@@ -11,7 +11,7 @@ session key is generated on the server and kept in
 | `rollback-public.sh` | Copied into each release directory. Restores the previous unit and, for an update, restarts and verifies the previous image. |
 | `container-service.sh` | Called by the systemd unit to prepare, run, health-check, stop and clean up the container. It runs the pinned image ID with `--pull never` and read-only mounts. |
 | `config.py` | Production Flask settings, mounted read-only into the container. |
-| `deployment.env` | Settings of the first release (20260924), whose unit is [`../nzgd_map.service`](../nzgd_map.service). |
+| `releases/20260924/deployment.env` | Settings of the first release (20260924), whose unit is [`releases/20260924/nzgd_map.service`](releases/20260924/nzgd_map.service). |
 | `releases/<id>/` | Each later release's `deployment.env` (release and image IDs, the previous release and image, database checksum) and systemd unit. |
 
 The installer verifies every staged file, the database checksum and the
