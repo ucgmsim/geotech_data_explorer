@@ -54,10 +54,18 @@ what it assumed, and the help page describes each method.
 
 ## Field names
 
-The names of the fields in filters, on the map and in downloads are the names of
-the columns of the databases. The help page (`/query_help`) lists each field with
-its kind, its unit and what it is. The old names of earlier versions are not
-accepted: this is a clean break.
+Most fields of the filters and the map have the name of a column of the
+databases. Some are the app's own: `nzgd_id` (the number of the record in the
+NZGD), `record_name`, `type_prefix`, `gwl_residual`, `vs30`, `vs30_available`,
+`vs30_log_residual` and `vs30_ln_stddev`. `test_kind` and `test_id` name a
+sounding or a borehole as `vs30_estimates.db` does, and for a borehole
+`min_depth_m`, `max_depth_m` and `reading_count` are worked out from its SPT
+tests. The help page (`/query_help`) lists each field with its kind, its unit
+and what it is. The old names of earlier versions are not accepted: this is a
+clean break.
+
+The downloads use the names of the columns of the databases, with `nzgd_id` in
+front; the soil layers' `soil_types` and `thickness_m` are the app's own.
 
 ## Text from the source files
 
@@ -83,7 +91,7 @@ are:
 
 ## Downloads
 
-A CSV file uses the column names of the databases, and an empty cell means the
+A CSV file uses the names given under "Field names", and an empty cell means the
 value is not given. A text cell that begins with `=`, `+`, `-` or `@` is written
 with a single quote before it (`=>50` becomes `'=>50`), because a spreadsheet
 would otherwise read it as a formula.

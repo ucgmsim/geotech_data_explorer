@@ -1,4 +1,4 @@
-"""The page of one NZGD record."""
+"""The page of one NZGD record, and the CSV downloads of its tests."""
 
 import sqlite3
 

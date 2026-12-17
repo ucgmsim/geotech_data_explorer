@@ -61,8 +61,7 @@ form {
 }
 
 /* Location list styling */
-.location-list,
-.field-list {
+.location-list {
     margin: 10px 0 20px 0;
 }
 
@@ -86,44 +85,15 @@ form {
     border-left: 3px solid #007bff;
 }
 
-/* Keep the grid layout for field-list */
-.field-list ul {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(450px, 1fr));
-    gap: 8px;
-    padding-left: 15px;
-    list-style-type: none;
-}
-
-.field-list li {
-    padding: 4px 8px;
-    border-radius: 4px;
-    background-color: #f5f5f5;
-    margin-bottom: 5px;
-    font-family: monospace;
-    white-space: normal;
-    overflow-wrap: break-word;
-    word-wrap: break-word;
-}
-
 .location-list li:hover {
     background-color: #e5e5e5;
     box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
-}
-
-.field-list li:hover {
-    background-color: #e5e5e5;
 }
 
 .location-list code {
     color: #333;
     font-weight: bold;
     display: inline-block;
-}
-
-.field-list code {
-    color: #333;
-    font-weight: bold;
 }
 
 .back-link {
@@ -168,24 +138,11 @@ form {
     /* Remove default bottom margin from form elements if any */
 }
 
-.geonet-actions {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 15px;
-}
-
 .upload-form {
     display: flex;
     flex-direction: row;
     align-items: center;
     margin: 0;
-}
-
-.file-input-wrapper {
-    display: flex;
-    align-items: center;
-    gap: 10px;
 }
 
 .file-submit-btn {
@@ -235,10 +192,6 @@ form {
     margin-left: 10px;
     color: #6c757d;
     font-style: italic;
-}
-
-.clear-form {
-    margin: 0;
 }
 
 /* Layout styles for the two-column top section */

@@ -41,6 +41,30 @@ def test_geonet_toggle_preserves_selection(client: FlaskClient):
     )
 
 
+@pytest.mark.parametrize(
+    "route", ["/upload_geonet", "/clear_geonet", "/toggle_geonet_visibility"]
+)
+@pytest.mark.parametrize(
+    "target",
+    [
+        "/?query=x\r\nSet-Cookie: a=b",
+        "/\n",
+        "/\r",
+        "/?query=\x00",
+        "/\t",
+        "/\x7f",
+        "/\x85",
+        # An address that urlsplit raises on.
+        "//[",
+    ],
+)
+def test_a_return_address_with_a_control_character_leads_to_the_map(
+    client: FlaskClient, route: str, target: str
+):
+    response = client.post(route, data={"return_to": target})
+    assert response.status_code == 302 and response.headers["Location"] == "/"
+
+
 def test_geonet_upload_replace_clear_and_fallback(
     app: Flask, client: FlaskClient, tmp_path: Path
 ):

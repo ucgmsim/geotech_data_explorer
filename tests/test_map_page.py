@@ -125,6 +125,16 @@ def test_live_validation_accepts_every_field(client: FlaskClient):
         ), field.name
 
 
+def test_the_hover_text_names_the_chosen_correlations(client: FlaskClient):
+    text = undo_plotly_escapes(
+        page(
+            client, cpt_vs_correlation="mcgann_2015", spt_vs_correlation="kwak_2015"
+        ).get_data(as_text=True)
+    )
+    assert "210.00 m/s (mcgann_2015, boore_2004)" in text
+    assert "190.00 m/s (kwak_2015, boore_2004)" in text
+
+
 def test_source_text_is_escaped(client: FlaskClient):
     text = page(client).get_data(as_text=True)
     assert "BH_1006 <b>.pdf" not in text

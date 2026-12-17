@@ -1,4 +1,10 @@
-"""The SQL behind the map: the tests, one record and the place names."""
+"""All the SQL of the app.
+
+The tests of the map; a record with its soundings and their readings, its
+boreholes with their SPT tests and soil layers, and the Vs30 estimates of each
+test with what they took; and, for the help page, the place names, the words
+of a column and the Vs30 methods.
+"""
 
 import sqlite3
 
@@ -9,9 +15,9 @@ from geotech_data_explorer.fields import FIELDS, NUMBER_FIELDS, TEXT_FIELDS
 
 BOORE_METHODS = ("boore_2004", "boore_2011")
 
-# The columns that hold whole numbers. Of these, cpt_id is empty for a
-# borehole and borehole_id for a sounding.
-_ID_COLUMNS = ("nzgd_id", "test_id", "cpt_id", "borehole_id", "reading_count")
+# The columns that hold whole numbers: the ids and the count of readings. Of
+# these, cpt_id is empty for a borehole and borehole_id for a sounding.
+_WHOLE_NUMBER_COLUMNS = ("nzgd_id", "test_id", "cpt_id", "borehole_id", "reading_count")
 
 # The models whose value at each record site_context.db holds.
 _MODELS = (
@@ -193,7 +199,7 @@ def map_tests(
     tests["vs30_log_residual"] = np.log(vs30.where(both)) - np.log(foster.where(both))
     for name in TEXT_FIELDS:
         tests[name] = tests[name].astype("str")
-    for name in _ID_COLUMNS:
+    for name in _WHOLE_NUMBER_COLUMNS:
         tests[name] = tests[name].astype("Int64")
     columns = ["record_id"] + [field.name for field in FIELDS]
     return tests[columns]

@@ -16,6 +16,8 @@ bp = flask.Blueprint("views", __name__)
 ALLOWED_EXTENSIONS = {"txt", "ll", "csv"}
 # upload_geonet stores station files only under generated names of this form.
 UPLOAD_NAME = re.compile(r"[0-9a-f]{32}\.(?:txt|ll|csv)")
+# The control characters of ASCII and of Latin-1.
+CONTROL_CHARACTER = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 AVAILABILITY_OPTIONS = [
     ("all", "All tests"),
     ("available", "With a Vs30 estimate for the selected correlations"),
@@ -174,7 +176,10 @@ def index():
     stations = load_geonet_stations()
     visibility = flask.session.get("show_geonet_stations", "on")
     map_plot, mapped_tests = plotting.map_figure(
-        frame, colour_by, stations if visibility == "on" else stations.iloc[:0]
+        frame,
+        colour_by,
+        stations if visibility == "on" else stations.iloc[:0],
+        {"cpt": cpt_vs_correlation, "borehole": spt_vs_correlation},
     )
     histogram, histogram_missing = plotting.histogram_figure(frame, hist_by)
     build = flask.current_app.config["BUILD_INFO"]
@@ -258,7 +263,12 @@ def query_help():
 
 @bp.route("/validate")
 def validate():
-    """Validate exactly the filter syntax used for the map."""
+    """Check a filter's syntax and field names as the map does, with no data.
+
+    A comparison of a text field with a number, such as
+    ``investigation_date > 2020``, passes here; the map refuses it, with a
+    message, when the filter is applied to the tests.
+    """
     try:
         filters.filter_tests(
             filters.empty_query_frame(), flask.request.args.get("query", "")
@@ -268,16 +278,27 @@ def validate():
     return ""
 
 
-def _return_to_map():
-    target = flask.request.form.get("return_to", "")
-    parts = urlsplit(target)
+def _is_local_address(target: str) -> bool:
+    """Say whether ``target`` is an address of this site, safe to redirect to.
+
+    A control character, such as a line break, has no place in an address and
+    cannot be put in the header of the answer. The text is checked before
+    urlsplit reads it, as urlsplit raises on some addresses that begin with //.
+    """
     if (
         not target.startswith("/")
         or target.startswith("//")
-        or parts.scheme
-        or parts.netloc
         or "\\" in target
+        or CONTROL_CHARACTER.search(target)
     ):
+        return False
+    parts = urlsplit(target)
+    return not (parts.scheme or parts.netloc)
+
+
+def _return_to_map():
+    target = flask.request.form.get("return_to", "")
+    if not _is_local_address(target):
         target = flask.url_for("views.index")
     return flask.redirect(target)
 

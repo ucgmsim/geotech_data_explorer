@@ -1,4 +1,5 @@
-"""Check unavailable values and comparable marker sizes across map layers."""
+"""The figures: the map's markers, sizes and hover text, the histogram, and the
+plots of a sounding's trace and of a borehole's SPT tests."""
 
 from pathlib import Path
 
@@ -20,10 +21,12 @@ def map_frame(data_dir: Path) -> pd.DataFrame:
 
 
 STATIONS = pd.DataFrame(columns=["lat", "lon", "name"])
+# The correlations of map_frame, for each kind of test.
+CORRELATIONS = {"cpt": "andrus_2007_pleistocene", "borehole": "brandenberg_2010"}
 
 
 def test_unavailable_markers_and_shared_size_scale(map_frame: pd.DataFrame):
-    figure, mapped = plotting.map_figure(map_frame, "vs30", STATIONS)
+    figure, mapped = plotting.map_figure(map_frame, "vs30", STATIONS, CORRELATIONS)
     assert mapped == 5
     missing, available = figure.data
     assert len(missing.lat) == 3 and len(available.lat) == 2
@@ -34,33 +37,58 @@ def test_unavailable_markers_and_shared_size_scale(map_frame: pd.DataFrame):
     # Filtering to tests without estimates still produces visible minimum
     # markers and avoids zero/NaN size references.
     figure, mapped = plotting.map_figure(
-        map_frame.loc[~map_frame.vs30_available], "vs30", STATIONS
+        map_frame.loc[~map_frame.vs30_available], "vs30", STATIONS, CORRELATIONS
     )
     assert mapped == 3
     assert figure.data[0].marker.sizeref > 0
     assert figure.data[0].marker.sizemin == 4
 
 
-def test_the_hover_text_names_the_test_and_the_method(map_frame: pd.DataFrame):
-    figure, _ = plotting.map_figure(map_frame, "type_prefix", STATIONS)
-    hover = {row[1]: row for trace in figure.data for row in trace.customdata.tolist()}
+def _hover(figure: go.Figure) -> dict[str, list]:
+    return {row[1]: row for trace in figure.data for row in trace.customdata.tolist()}
+
+
+def test_the_hover_text_names_the_test_the_correlation_and_the_method(
+    map_frame: pd.DataFrame,
+):
+    figure, _ = plotting.map_figure(map_frame, "type_prefix", STATIONS, CORRELATIONS)
+    hover = _hover(figure)
     assert hover["Sounding 20000001"][2:5] == [
         "CPT_1001_a.xlsx",
         "15.00",
-        "200.00 m/s (boore_2004)",
+        "200.00 m/s (andrus_2007_pleistocene, boore_2004)",
     ]
-    assert hover["Sounding 20000002"][4] == "300.00 m/s (direct)"
+    assert (
+        hover["Sounding 20000002"][4] == "300.00 m/s (andrus_2007_pleistocene, direct)"
+    )
     assert hover["Borehole 30000001"][4] == "Unavailable for selected correlations"
     assert hover["Borehole 30000003"][2] == "BH_1006 &lt;b&gt;.pdf"
+
+
+def test_the_hover_text_names_the_correlation_of_each_kind(data_dir: Path):
+    with data.open_data(data_dir) as conn:
+        frame = queries.map_tests(conn, "mcgann_2015", "kwak_2015", "boore_2004")
+    frame["test_url"] = "/record"
+    figure, _ = plotting.map_figure(
+        frame,
+        "vs30",
+        STATIONS,
+        {"cpt": "mcgann_2015", "borehole": "kwak_2015"},
+    )
+    hover = _hover(figure)
+    assert hover["Sounding 20000001"][4] == "210.00 m/s (mcgann_2015, boore_2004)"
+    assert hover["Borehole 30000001"][4] == "190.00 m/s (kwak_2015, boore_2004)"
 
 
 # Carried over from the tests of the old app: an extreme Vs30 limits the colour
 # scale only; the histogram and the hover keep the value as it is.
 def test_an_extreme_vs30_limits_only_the_colour_scale(map_frame: pd.DataFrame):
     map_frame.loc[map_frame["test_id"] == 20000002, "vs30"] = 100000.0
-    figure, _ = plotting.map_figure(map_frame, "vs30", STATIONS)
+    figure, _ = plotting.map_figure(map_frame, "vs30", STATIONS, CORRELATIONS)
     assert figure.layout.coloraxis.cmax < 100000.0
-    assert "100000.00 m/s (direct)" in [row[4] for row in figure.data[1].customdata]
+    assert "100000.00 m/s (andrus_2007_pleistocene, direct)" in [
+        row[4] for row in figure.data[1].customdata
+    ]
     histogram, missing = plotting.histogram_figure(map_frame, "vs30")
     assert sorted(histogram.data[0].x) == [200.0, 100000.0] and missing == 3
 

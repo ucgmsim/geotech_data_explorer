@@ -74,9 +74,10 @@ def test_a_number_not_written_as_an_id_is_not_found(client: FlaskClient, path: s
 def test_a_record_of_another_kind_has_a_page(client: FlaskClient):
     response = client.get("/record/1007")
     assert response.status_code == 200
-    assert "No soundings or boreholes are stored for this record." in response.get_data(
-        as_text=True
-    )
+    assert (
+        "No soundings or boreholes are stored for this record. Other kinds of test "
+        "(velocity profiles, dilatometer tests) are not shown yet."
+    ) in response.get_data(as_text=True)
 
 
 # Carried over from the tests of the old app, which checked the filter through its pages.

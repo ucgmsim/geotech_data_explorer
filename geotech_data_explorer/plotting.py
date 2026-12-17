@@ -1,4 +1,8 @@
-"""Map and histogram figures with explicit handling of unavailable values."""
+"""The figures of the app.
+
+The map and the histogram, which handle a missing value explicitly, and the
+plots of a sounding's trace and of a borehole's SPT tests on the record page.
+"""
 
 from html import escape
 
@@ -43,12 +47,17 @@ def _formatted(series: pd.Series, missing: str = "Unavailable") -> pd.Series:
 
 
 def map_figure(
-    tests: pd.DataFrame, colour_by: str, stations: pd.DataFrame
+    tests: pd.DataFrame,
+    colour_by: str,
+    stations: pd.DataFrame,
+    correlations: dict[str, str],
 ) -> tuple[go.Figure, int]:
     """Plot all tests with coordinates, giving missing colours a neutral trace.
 
     ``tests`` is a frame of ``queries.map_tests`` with a column ``test_url``,
-    the link that a click on the test's marker opens.
+    the link that a click on the test's marker opens. ``correlations`` gives
+    the correlation chosen for each kind of test, ``"cpt"`` and
+    ``"borehole"``; the hover text names it beside the Vs30 method.
     """
     frame = tests.loc[
         _numeric(tests["latitude"]).between(-90, 90)
@@ -70,11 +79,15 @@ def map_figure(
     frame["_source"] = frame["source_file"].fillna("").map(escape)
     frame["_depth"] = _formatted(frame["max_depth_m"])
     frame["_vs30"] = [
-        f"{vs30:.2f} m/s ({escape(method)})"
+        f"{vs30:.2f} m/s ({escape(correlations[kind])}, {escape(method)})"
         if available
         else "Unavailable for selected correlations"
-        for vs30, method, available in zip(
-            frame["vs30"], frame["vs30_method"], frame["vs30_available"], strict=True
+        for vs30, kind, method, available in zip(
+            frame["vs30"],
+            frame["test_kind"],
+            frame["vs30_method"],
+            frame["vs30_available"],
+            strict=True,
         )
     ]
     frame["_residual"] = _formatted(frame["vs30_log_residual"])
