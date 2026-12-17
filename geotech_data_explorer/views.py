@@ -140,12 +140,16 @@ def index():
     with data.open_data() as conn:
         cpt_correlations = queries.vs30_methods(conn, "cpt to vs")
         spt_correlations = queries.vs30_methods(conn, "spt to vs")
-        try:
-            frame = queries.map_tests(
-                conn, cpt_vs_correlation, spt_vs_correlation, vs30_correlation
-            )
-        except ValueError as error:
-            flask.abort(400, description=str(error))
+        for choice, allowed in (
+            (cpt_vs_correlation, cpt_correlations),
+            (spt_vs_correlation, spt_correlations),
+            (vs30_correlation, queries.BOORE_METHODS),
+        ):
+            if choice not in allowed:
+                flask.abort(400, description=f"Unknown option: {choice}")
+        frame = queries.map_tests(
+            conn, cpt_vs_correlation, spt_vs_correlation, vs30_correlation
+        )
     error = None
     try:
         frame = filters.filter_tests(frame, query)
@@ -231,12 +235,23 @@ def health() -> dict:
 
 @bp.route("/query_help")
 def query_help():
-    """List the fields a filter can use and the place names."""
+    """Explain the fields, the filter syntax, the words and the Vs30 methods."""
     with data.open_data() as conn:
         place_names = queries.place_names(conn)
+        words = [
+            (column, queries.vocabulary(conn, table, column))
+            for table, column in (
+                ("cpt", "termination_class"),
+                ("cpt", "measured_gwl_kind"),
+                ("cpt", "assumed_gwl_kind"),
+            )
+        ]
+        methods = queries.vs30_method_table(conn)
     return flask.render_template(
         "views/query_help.html",
-        field_names=fields.QUERY_FIELDS,
+        fields=fields.FIELDS,
+        words=words,
+        methods=methods,
         place_names=place_names,
     )
 

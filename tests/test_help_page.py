@@ -1,0 +1,75 @@
+import markupsafe
+from flask.testing import FlaskClient
+
+from geotech_data_explorer import fields
+
+EXAMPLES = [
+    '(vs30 < 200) & (region == "Canterbury")',
+    'type_prefix == "BH"',
+    "max_depth_m > 20",
+    'investigation_date > "2020-01-01"',
+    "measured_gwl_m.notna()",
+    'vs30_method == "direct"',
+    'termination_class in ["target depth", "refusal"]',
+    'suburb.str.contains("Aro", case=False)',
+]
+
+
+def test_the_help_page_lists_every_field(client: FlaskClient):
+    text = client.get("/query_help").get_data(as_text=True)
+    for field in fields.FIELDS:
+        assert f"<code>{field.name}</code>" in text, field.name
+        assert str(markupsafe.escape(field.description)) in text, field.name
+
+
+def test_every_example_of_the_help_page_is_a_valid_filter(client: FlaskClient):
+    text = client.get("/query_help").get_data(as_text=True)
+    for example in EXAMPLES:
+        assert (
+            example.replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace('"', "&#34;")
+            in text
+        ), example
+        assert (
+            client.get("/validate", query_string={"query": example}).get_data(
+                as_text=True
+            )
+            == ""
+        ), example
+
+
+def test_the_help_page_gives_the_words_and_the_methods(client: FlaskClient):
+    text = client.get("/query_help").get_data(as_text=True)
+    for shown in (
+        "The sounding reached the depth it was meant to.",
+        'id="vs30-methods"',
+        "andrus_2007_pleistocene citation",
+        "kwak_2015 range",
+        "boore_2011 note",
+        "North Auckland",
+        "Te Aro",
+    ):
+        assert shown in text, shown
+
+
+def test_the_help_page_explains_the_downloads(client: FlaskClient):
+    text = client.get("/query_help").get_data(as_text=True)
+    assert "Downloads" in text
+    assert "an empty cell means the value is not given" in text.lower()
+    assert "<code>'=&gt;50</code>" in text
+
+
+def test_the_dates_and_times_say_their_form(client: FlaskClient):
+    text = client.get("/query_help").get_data(as_text=True)
+    assert "YYYY-MM-DD;" in text and "YYYY-MM-DDTHH:MM:SSZ" in text
+
+
+def test_the_map_says_what_the_estimates_are(client: FlaskClient):
+    text = client.get("/").get_data(as_text=True)
+    assert (
+        "Vs30 values are estimates from published correlations, not measurements."
+        in text
+    )
+    assert "query_help#vs30-methods" in text

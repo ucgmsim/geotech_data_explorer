@@ -58,9 +58,21 @@ FIELDS: tuple[Field, ...] = (
         "The number the database gives a borehole; empty for a cone penetration test.",
     ),
     _text("investigation_name", "The name the investigation was given."),
-    _text("investigation_date", "The date of the investigation."),
-    _text("source_created_at", "When the record was first put on the NZGD."),
-    _text("source_modified_at", "When the record was last changed on the NZGD."),
+    _text(
+        "investigation_date",
+        "The day the investigation ended, written YYYY-MM-DD; empty where the "
+        "source gives none.",
+    ),
+    _text(
+        "source_created_at",
+        "When NZGD first made the record, a UTC time written "
+        "YYYY-MM-DDTHH:MM:SSZ. It is not an investigation date.",
+    ),
+    _text(
+        "source_modified_at",
+        "When NZGD last changed the record, a UTC time written "
+        "YYYY-MM-DDTHH:MM:SSZ. It is not an investigation date.",
+    ),
     _number("latitude", "degrees", "The latitude of the record."),
     _number("longitude", "degrees", "The longitude of the record."),
     _text("region", "The region the record is in."),

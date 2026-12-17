@@ -1,3 +1,4 @@
+import re
 import sqlite3
 from pathlib import Path
 
@@ -202,3 +203,41 @@ def test_an_n_value_of_zero_is_shown_as_zero(client: FlaskClient):
 def test_the_row_of_a_refused_test_has_its_words_and_no_n_value(client: FlaskClient):
     text = client.get("/record/1002").get_data(as_text=True)
     assert "<td>3.00</td><td>Not available</td><td>in the main drive</td>" in text
+
+
+def _section(text: str, anchor: str) -> str:
+    """The text of one test's section: from its anchor to the next test's anchor."""
+    start = text.index(f'id="{anchor}"')
+    following = re.search(r'id="(?:cpt|borehole)-\d+"', text[start + 1 :])
+    return text[start : start + 1 + following.start()] if following else text[start:]
+
+
+def test_within_a_correlation_the_estimated_row_comes_first(client: FlaskClient):
+    text = client.get("/record/1001").get_data(as_text=True)
+    first = _section(text, "cpt-20000001")
+    assert first.index("<td>boore_2004</td><td>200.00") < first.index(
+        "<td>andrus_2007_pleistocene</td><td>direct</td>"
+    )
+    second = _section(text, "cpt-20000002")
+    assert second.index("<td>direct</td><td>300.00") < second.index(
+        "<td>andrus_2007_pleistocene</td><td>boore_2004</td>"
+    )
+
+
+def test_a_borehole_shows_what_the_estimates_took(client: FlaskClient):
+    text = client.get("/record/1002").get_data(as_text=True)
+    section = _section(text, "borehole-30000001")
+    assert (
+        "<th>Groundwater depth (m)</th><td>1.50</td>"
+        "<th>Where it came from</th><td>model</td>"
+    ) in section
+
+
+def test_a_missing_number_of_the_estimates_says_so(client: FlaskClient):
+    text = client.get("/record/1002").get_data(as_text=True)
+    section = _section(text, "borehole-30000001")
+    assert (
+        "<td>kwak_2015</td><td>boore_2004</td><td>190.00</td><td>0.30</td>"
+        "<td>-0.27</td><td>Not available</td><td>Not available</td>"
+        "<td>Not available</td>"
+    ) in section

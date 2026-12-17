@@ -7,13 +7,80 @@
     <h1>Query Help for NZGD Map</h1>
 
     <div class="content-section">
-        <h2>Available Query Fields</h2>
-        <div class="field-list">
-            <ul>
-                {% for field in field_names %}
-                <li><code>{{ field }}</code></li>
-                {% endfor %}
-            </ul>
+        <h2>Fields</h2>
+        <p>A filter is written with these names. A text field holds words, a number field holds numbers, and <code>vs30_available</code> is true or false.</p>
+        <div class="table-scroll">
+        <table>
+            <tr><th>Field</th><th>Kind</th><th>Unit</th><th>What it is</th></tr>
+            {% for field in fields %}
+            <tr><td><code>{{ field.name }}</code></td><td>{{ field.kind }}</td><td>{{ field.unit }}</td><td>{{ field.description }}</td></tr>
+            {% endfor %}
+        </table>
+        </div>
+
+        <h2>Examples</h2>
+        <ul>
+            {% for example, meaning in [
+                ('(vs30 < 200) & (region == "Canterbury")', "tests with a Vs30 below 200 m/s in the Canterbury region"),
+                ('type_prefix == "BH"', "boreholes only"),
+                ("max_depth_m > 20", "tests that go deeper than 20 m"),
+                ('investigation_date > "2020-01-01"', "investigations that ended after 1 January 2020"),
+                ("measured_gwl_m.notna()", "tests where the investigation measured the ground water level"),
+                ('vs30_method == "direct"', "tests whose Vs30 was averaged directly from the readings"),
+                ('termination_class in ["target depth", "refusal"]', "soundings that stopped for one of these reasons"),
+                ('suburb.str.contains("Aro", case=False)', 'tests in a suburb with "aro" in its name, whatever the letter case'),
+            ] %}
+            <li><code>{{ example }}</code> - {{ meaning }}</li>
+            {% endfor %}
+        </ul>
+
+        <h2>Syntax</h2>
+        <p>A filter compares fields with values. These are accepted:</p>
+        <ul>
+            <li>Comparisons: <code>==</code>, <code>!=</code>, <code>&lt;</code>, <code>&gt;</code>,
+                <code>&lt;=</code>, <code>&gt;=</code></li>
+            <li>And, or, not: <code>&amp;</code> (and), <code>|</code> (or), <code>~</code> (not). Put each comparison in brackets.</li>
+            <li>Text: <code>column == "value"</code> (the whole text), <code>column.str.contains("value")</code> (part of the text),
+                <code>column.str.contains("value", case=False)</code> (ignore capital letters),
+                <code>column.str.startswith("value")</code> and <code>column.str.endswith("value")</code></li>
+            <li>A range of numbers: <code>(column &gt; lower) &amp; (column &lt; upper)</code> or <code>vs30.between(200, 400)</code></li>
+            <li>One of several: <code>region in ["Canterbury", "Auckland"]</code> or <code>region.isin(["Canterbury", "Auckland"])</code></li>
+            <li>Missing values: <code>measured_gwl_m.isna()</code> or <code>measured_gwl_m.notna()</code></li>
+            <li>Arithmetic: <code>vs30_log_residual.abs() &gt; 0.5</code>, and <code>+</code>, <code>-</code>, <code>*</code>, <code>/</code>, <code>%</code></li>
+        </ul>
+        <p>Text in a filter is matched as written, not as a pattern. Nothing else is accepted. Dates and times are text, so compare them as text, for example <code>investigation_date &gt; "2020-01-01"</code>.</p>
+
+        <h2>Vs30 availability and missing values</h2>
+        <p>The "Tests to include" menu applies after your filter. "All tests" keeps tests that have no Vs30 estimate for the correlations you chose. A test has an estimate when its Vs30 is a number above 0; its uncertainty and its residual need not be given.</p>
+        <p>A filter such as <code>vs30 &gt; 200</code> leaves out tests with no Vs30. To pick those tests, use <code>vs30_available == False</code>. A histogram leaves out tests with no value and says how many it left out.</p>
+        <p>Depths and ground water levels are in metres, and Vs30 is in metres per second. <code>vs30_ln_stddev</code> and <code>foster_2019_vs30_stddev</code> are in natural-log units. Each time of the record is NZGD's, not the day of the investigation.</p>
+
+        <h3>Downloads</h3>
+        <p>The CSV files use the column names of the databases. An empty cell means the value is not given. A text cell that begins with <code>=</code>, <code>+</code>, <code>-</code> or <code>@</code> is written with a single quote before it (for example <code>'=&gt;50</code>), so that a spreadsheet does not read it as a formula.</p>
+
+        <h2>Words</h2>
+        <p>These fields hold one of a few words.</p>
+        {% for column, entries in words %}
+        <h3><code>{{ column }}</code></h3>
+        <div class="table-scroll">
+        <table>
+            <tr><th>Word</th><th>Meaning</th></tr>
+            {% for word, meaning in entries %}
+            <tr><td><code>{{ word }}</code></td><td>{{ meaning }}</td></tr>
+            {% endfor %}
+        </table>
+        </div>
+        {% endfor %}
+
+        <h2 id="vs30-methods">The Vs30 estimates</h2>
+        <p>Vs30 values are estimates from published correlations, not measurements. No one estimate is recommended over another: each test's page lists every estimate and what it assumed.</p>
+        <div class="table-scroll">
+        <table>
+            <tr><th>Method</th><th>Kind</th><th>Citation</th><th>Checked against</th><th>Fitted to</th><th>Note</th></tr>
+            {% for method in methods %}
+            <tr><td><code>{{ method.method }}</code></td><td>{{ method.kind }}</td><td>{{ method.citation }}</td><td>{{ method.checked_against }}</td><td>{{ method.valid_range }}</td><td>{{ method.note }}</td></tr>
+            {% endfor %}
+        </table>
         </div>
 
         {% for level, title in [("region", "regions"), ("district", "districts"), ("city", "cities"), ("suburb", "suburbs")] %}

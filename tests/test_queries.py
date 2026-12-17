@@ -1,5 +1,6 @@
 import math
 import sqlite3
+import warnings
 from pathlib import Path
 
 import pandas as pd
@@ -227,3 +228,40 @@ def test_every_estimate_of_a_test(conn: sqlite3.Connection):
     assert (
         queries.vs30_estimates(conn, "cpt", 20000001, None)["log_residual"].isna().all()
     )
+
+
+def test_the_words_of_a_column(conn: sqlite3.Connection):
+    assert queries.vocabulary(conn, "cpt", "termination_class") == [
+        ("target depth", "The sounding reached the depth it was meant to.")
+    ]
+
+
+def test_the_table_of_methods(conn: sqlite3.Connection):
+    table = queries.vs30_method_table(conn)
+    assert [row["method"] for row in table] == [
+        "andrus_2007_pleistocene",
+        "mcgann_2015",
+        "brandenberg_2010",
+        "kwak_2015",
+        "direct",
+        "boore_2004",
+        "boore_2011",
+    ]
+    assert table[3] == {
+        "method": "kwak_2015",
+        "kind": "spt to vs",
+        "citation": "kwak_2015 citation",
+        "checked_against": "the paper",
+        "valid_range": "kwak_2015 range",
+        "note": "kwak_2015 note",
+    }
+
+
+@pytest.mark.parametrize("foster", [0.0, -1.0])
+def test_a_foster_value_that_is_not_above_zero_gives_no_residual_and_no_warning(
+    conn: sqlite3.Connection, foster: float
+):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        found = queries.vs30_estimates(conn, "cpt", 20000001, foster)
+    assert found["log_residual"].isna().all()

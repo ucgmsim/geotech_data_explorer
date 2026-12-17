@@ -143,6 +143,7 @@ def test_the_counts_of_the_query_come_before_the_availability_choice(
         in text
     )
     assert 'id="availability-select"' in text
+    assert f'<option value="{choice}" selected>' in text
 
 
 def test_the_histogram_counts_the_values_it_draws(client: FlaskClient):

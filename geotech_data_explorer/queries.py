@@ -35,13 +35,7 @@ _RECORD_FACTS = """
     p.region, p.district, p.city, p.suburb
 """
 
-_RECORD_COLUMNS = (
-    _RECORD_FACTS
-    + """,
-    m.foster_2019_vs30, m.foster_2019_vs30_stddev,
-    m.westerhoff_2018_gwl, m.nlm_2025_gwl, m.nlm_2025_gwl_stddev
-"""
-)
+_RECORD_COLUMNS = _RECORD_FACTS + "".join(f", m.{model}" for model in _MODELS)
 
 _PLACE_JOIN = """
     LEFT JOIN context.record_place_name p ON p.record_id = r.record_id
@@ -195,6 +189,7 @@ def map_tests(
     foster = tests["foster_2019_vs30"]
     tests["vs30_available"] = np.isfinite(vs30) & (vs30 > 0)
     both = (vs30 > 0) & (foster > 0)
+    # The logarithm is taken only where both values are above 0.
     tests["vs30_log_residual"] = np.log(vs30.where(both)) - np.log(foster.where(both))
     for name in TEXT_FIELDS:
         tests[name] = tests[name].astype("str")
@@ -542,7 +537,9 @@ def vs30_estimates(
     vs30 = found["vs30_m_per_s"]
     foster = np.nan if foster_2019_vs30 is None else float(foster_2019_vs30)
     usable = (vs30 > 0) & (foster > 0)
-    found["log_residual"] = np.log(vs30.where(usable)) - np.log(foster)
+    # The logarithm is taken only where both values are above 0.
+    log_foster = np.log(foster) if foster > 0 else np.nan
+    found["log_residual"] = np.log(vs30.where(usable)) - log_foster
     return found
 
 
@@ -567,3 +564,53 @@ def place_names(conn: sqlite3.Connection) -> dict[str, list[str]]:
         )
         names[level] = [row[0] for row in rows]
     return names
+
+
+def vocabulary(
+    conn: sqlite3.Connection, table: str, column: str
+) -> list[tuple[str, str]]:
+    """Give the words a column of ``curated.db`` may hold, with their meanings.
+
+    Parameters
+    ----------
+    conn : sqlite3.Connection
+        A connection from ``data.open_data``.
+    table : str
+        The table the column belongs to, such as ``"cpt"``.
+    column : str
+        The column, such as ``"termination_class"``.
+
+    Returns
+    -------
+    list[tuple[str, str]]
+        Each word and its meaning, in the order of the word.
+    """
+    rows = conn.execute(
+        "SELECT word, meaning FROM vocabulary "
+        "WHERE table_name = ? AND column_name = ? ORDER BY word",
+        (table, column),
+    )
+    return [(word, meaning) for word, meaning in rows]
+
+
+def vs30_method_table(conn: sqlite3.Connection) -> list[dict]:
+    """Give every method of ``vs30_method`` with what is known of it.
+
+    Parameters
+    ----------
+    conn : sqlite3.Connection
+        A connection from ``data.open_data``.
+
+    Returns
+    -------
+    list[dict]
+        One dict for each method, in the order of the table, with the keys
+        ``method``, ``kind``, ``citation``, ``checked_against``,
+        ``valid_range`` and ``note``.
+    """
+    cursor = conn.execute(
+        "SELECT method, kind, citation, checked_against, valid_range, note "
+        "FROM vs30.vs30_method ORDER BY rowid"
+    )
+    names = [column[0] for column in cursor.description]
+    return [dict(zip(names, row, strict=True)) for row in cursor]
