@@ -16,6 +16,34 @@ PACKAGE_VERSION = "1.0.0"
 GIT_COMMIT = "v1.0.0"
 CURATION_STARTED_AT = "2026-01-02T03:10:00Z"
 
+# Text that the app must never show, on a page or in a download. The made-up
+# data holds one of these in every column of that kind (see test_builders.py).
+NEVER_SHOWN = (
+    "Example Street",
+    "HIDDENCPTSHEET",
+    "HIDDENCPTLOCATION",
+    "HIDDENTERMINATION",
+    "HIDDENDEPTHHEADER",
+    "HIDDENQCHEADER",
+    "HIDDENFSHEADER",
+    "HIDDENU2HEADER",
+    "HIDDENCPTMARKS",
+    "HIDDENFINDINGFILE",
+    "HIDDENFINDINGSHEET",
+    "HIDDENLABEL",
+    "HIDDENVALUE",
+    "HIDDENNOTE",
+    "HIDDENVSSHEET",
+    "HIDDENVSCOLUMN",
+    "HIDDENVSLOCATION",
+    "HIDDENVSCOMMENT",
+    "HIDDENDMTSHEET",
+    "HIDDENDMTNAME",
+    "HIDDENDMTPUSH",
+    "HIDDENDMTCOMMENT",
+    "HIDDENDMTMARKS",
+)
+
 # ---------------------------------------------------------------- curated.db
 
 # record_id, source_record_id, source_type, name, date, latitude, longitude, merged into
@@ -49,10 +77,13 @@ CPTS = [
         "cpt_id": 20000002,
         "record_id": 10000001,
         "source_file": "CPT_1001_b.xlsx",
+        "source_sheet": "HIDDENCPTSHEET",
+        "source_location": "HIDDENCPTLOCATION",
         "min_depth_m": 0.02,
         "max_depth_m": 32.0,
         "assumed_gwl_m": 2.0,
         "assumed_gwl_kind": "assumed",
+        "termination_as_written": "HIDDENTERMINATION",
     },
     {
         "cpt_id": 20000003,
@@ -73,6 +104,85 @@ CPT_READINGS = [
     (20000002, 32.0, 12.0, 0.12, None),
     (20000003, 0.01, 0.5, 0.005, 0.0),
     (20000003, 4.0, 2.0, None, 0.03),
+]
+
+# How the trace of a sounding was read from its file: the headers as written
+# and the marks of the reader, none of which is shown.
+CPT_TRACE_SOURCES = [
+    {
+        "cpt_id": 20000001,
+        "depth_header_as_written": "HIDDENDEPTHHEADER",
+        "qc_header_as_written": "HIDDENQCHEADER",
+        "fs_header_as_written": "HIDDENFSHEADER",
+        "u2_header_as_written": "HIDDENU2HEADER",
+        "reader_marks": "HIDDENCPTMARKS",
+    },
+]
+
+# A value a reader found beside a sounding, and the value of the sounding it
+# gave. Nothing of the table finding is shown.
+FINDINGS = [
+    {
+        "finding_id": 1,
+        "record_id": 10000001,
+        "test_kind": "cpt",
+        "source_file": "HIDDENFINDINGFILE.pdf",
+        "source_sheet": "HIDDENFINDINGSHEET",
+        "label_row": 3,
+        "label_column": 1,
+        "quantity": "groundwater level",
+        "value": 1.7,
+        "kind": "measured",
+        "label_as_written": "HIDDENLABEL",
+        "value_as_written": "HIDDENVALUE",
+        "note": "HIDDENNOTE",
+    },
+]
+# test_kind, test_id, finding_id, quantity
+VALUE_SOURCES = [("cpt", 20000001, 1, "groundwater level")]
+
+# A velocity profile of the seismic sounding of record 1001, and a dilatometer
+# test of record 1007. The app does not show either kind yet, so neither is on
+# the map.
+VELOCITY_PROFILES = [
+    {
+        "velocity_profile_id": 40000001,
+        "record_id": 10000001,
+        "wave_type": "S",
+        "depth_kind": "interval",
+        "sounding_match": "matched",
+        "source_file": "CPT_1001_a.xlsx",
+        "source_sheet": "HIDDENVSSHEET",
+        "source_column": "HIDDENVSCOLUMN",
+        "source_location": "HIDDENVSLOCATION",
+        "source_kind": "file of the investigation",
+        "test_comment": "HIDDENVSCOMMENT",
+    },
+]
+# velocity_profile_id, reading_number, top_depth_m, bottom_depth_m, velocity_m_per_s
+VELOCITY_READINGS = [
+    (40000001, 1, 0.0, 5.0, 150.0),
+    (40000001, 2, 5.0, 10.0, 200.0),
+]
+
+DILATOMETERS = [
+    {
+        "dilatometer_id": 50000001,
+        "record_id": 10000007,
+        "sounding_match": "only",
+        "source_file": "DMT_1007.xlsx",
+        "source_sheet": "HIDDENDMTSHEET",
+        "test_name": "HIDDENDMTNAME",
+        "push": "HIDDENDMTPUSH",
+        "source_kind": "file of the investigation",
+        "test_comment": "HIDDENDMTCOMMENT",
+        "reader_marks": "HIDDENDMTMARKS",
+    },
+]
+# dilatometer_id, reading_number, depth_m, a_kpa, b_kpa
+DILATOMETER_READINGS = [
+    (50000001, 1, 1.0, 100.0, 200.0),
+    (50000001, 2, 2.0, 120.0, 240.0),
 ]
 
 BOREHOLES = [
@@ -248,6 +358,10 @@ ESTIMATES = {
 }
 VS30_TO_VS30_METHODS = ["direct", "boore_2004", "boore_2011"]
 
+# The profile that one estimate took: (test, correlation, method) to
+# profile_top_m, profile_depth_m and largest_gap_m. The other estimates have none.
+PROFILES = {(20000001, "andrus_2007_pleistocene", "boore_2004"): (0.02, 15.0, 7.5)}
+
 # ------------------------------------------------------------------- helpers
 
 
@@ -339,6 +453,49 @@ def make_curated(path: Path, build_id: str, role: str, schema_version: int) -> N
                 "qc_mpa": qc,
                 "fs_mpa": fs,
                 "u2_mpa": u2,
+            },
+        )
+    for trace_source in CPT_TRACE_SOURCES:
+        insert(conn, "cpt_trace_source", trace_source)
+    for finding in FINDINGS:
+        insert(conn, "finding", finding)
+    for test_kind, test_id, finding_id, quantity in VALUE_SOURCES:
+        insert(
+            conn,
+            "value_source",
+            {
+                "test_kind": test_kind,
+                "test_id": test_id,
+                "finding_id": finding_id,
+                "quantity": quantity,
+            },
+        )
+    for profile in VELOCITY_PROFILES:
+        insert(conn, "velocity_profile", profile)
+    for profile_id, number, top, bottom, velocity in VELOCITY_READINGS:
+        insert(
+            conn,
+            "velocity_reading",
+            {
+                "velocity_profile_id": profile_id,
+                "reading_number": number,
+                "top_depth_m": top,
+                "bottom_depth_m": bottom,
+                "velocity_m_per_s": velocity,
+            },
+        )
+    for dilatometer in DILATOMETERS:
+        insert(conn, "dilatometer", dilatometer)
+    for dilatometer_id, number, depth, a_kpa, b_kpa in DILATOMETER_READINGS:
+        insert(
+            conn,
+            "dilatometer_reading",
+            {
+                "dilatometer_id": dilatometer_id,
+                "reading_number": number,
+                "depth_m": depth,
+                "a_kpa": a_kpa,
+                "b_kpa": b_kpa,
             },
         )
     for borehole in BOREHOLES:
@@ -524,6 +681,13 @@ def make_vs30(
                 )
             else:
                 row.update(outcome="not eligible", reason=result)
+            profile = PROFILES.get((test_id, vs_method, vs30_method))
+            if profile is not None:
+                row.update(
+                    profile_top_m=profile[0],
+                    profile_depth_m=profile[1],
+                    largest_gap_m=profile[2],
+                )
             insert(conn, "vs30_estimate", row)
     insert_build_info(conn, build_id, "vs30 estimates", shape_version)
     conn.commit()

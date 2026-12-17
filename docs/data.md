@@ -100,8 +100,11 @@ licence.
 The tests do not use real data. `tests/builders.py` makes three small databases
 in a temporary folder with the same tables as the real ones: seven records
 (numbers 1001 to 1007), three soundings, three boreholes and their Vs30
-estimates. Every test starts from the same made-up rows, and the tests state the
-values they expect. One more module, `tests/test_real_data.py`, checks the app
+estimates, and a velocity profile and a dilatometer test, which the app does not
+show yet. Every test starts from the same made-up rows, and the tests state the
+values they expect. Each column whose text is never shown holds a made-up marker
+word, and one test asks for every page and every download and checks that no
+marker is in any of them. One more module, `tests/test_real_data.py`, checks the app
 against a folder of real databases when the environment variable
 `GEOTECH_REAL_DATA_DIR` names it; otherwise it is skipped. It prints counts and
 timings only.

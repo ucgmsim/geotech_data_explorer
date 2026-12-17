@@ -16,6 +16,7 @@ import time
 from collections.abc import Iterator
 from pathlib import Path
 
+import markupsafe
 import pandas as pd
 import pytest
 from flask import Flask
@@ -210,10 +211,36 @@ def _no_missing_words(page: bytes) -> None:
     assert found == 0, "a word of a missing value is on the page"
 
 
+# The columns of a sounding whose text the app must never show.
+HIDDEN_CPT_COLUMNS = ("source_sheet", "source_location", "termination_as_written")
+
+
+def _first_sounding_with_hidden_text(
+    conn: sqlite3.Connection,
+) -> tuple[int, int, int] | None:
+    """Give (nzgd_id, record_id, cpt_id) of the first sounding that has a text
+    that is never shown and is on a record that is not merged into another."""
+    has_text = " OR ".join(
+        f"coalesce(c.{name}, '') != ''" for name in HIDDEN_CPT_COLUMNS
+    )
+    return conn.execute(
+        f"""
+        SELECT CAST(r.source_record_id AS INTEGER), r.record_id, c.cpt_id
+        FROM cpt c JOIN record r ON r.record_id = c.record_id
+        WHERE r.source = 'nzgd' AND r.merged_into_record_id IS NULL
+          AND ({has_text})
+        ORDER BY c.cpt_id LIMIT 1
+        """
+    ).fetchone()
+
+
 def test_a_sounding_and_its_downloads(
     conn: sqlite3.Connection, real_client: FlaskClient
 ) -> None:
-    nzgd_id, record_id, cpt_id = _first_record_with(conn, "cpt")
+    found = _first_sounding_with_hidden_text(conn)
+    if found is None:
+        pytest.skip("no sounding of the databases has a text that is never shown")
+    nzgd_id, record_id, cpt_id = found
     print(f"\nsounding: nzgd_id {nzgd_id}, cpt_id {cpt_id}")
     page = _asked(real_client, f"/record/{nzgd_id}")
     readings = _asked(real_client, f"/record/{nzgd_id}/cpt/{cpt_id}/readings.csv")
@@ -221,18 +248,21 @@ def test_a_sounding_and_its_downloads(
 
     # The texts the app must never show, taken from the soundings of the record.
     rows = conn.execute(
-        "SELECT source_sheet, termination_as_written FROM cpt WHERE record_id = ?",
+        f"SELECT {', '.join(HIDDEN_CPT_COLUMNS)} FROM cpt WHERE record_id = ?",
         (record_id,),
     ).fetchall()
     held = 0
-    for sheet, termination in rows:
-        for text in (sheet, termination):
+    for row in rows:
+        for text in row:
             if not text:
                 continue
             held += 1
+            # As written, and as either escape writes it: html.escape writes '
+            # as &#x27;, Jinja (markupsafe) as &#39;.
+            forms = (text, html.escape(text), str(markupsafe.escape(text)))
             for shown in (page, readings):
                 body = shown.decode("utf-8")
-                leaked = text in body or html.escape(text) in body
+                leaked = any(form in body for form in forms)
                 assert not leaked, "a hidden source text reached a page or download"
     print(f"\nhidden texts compared: {held}")
     assert held > 0, "the sounding has no hidden text to compare"

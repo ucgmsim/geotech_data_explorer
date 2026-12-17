@@ -225,6 +225,17 @@ def test_within_a_correlation_the_estimated_row_comes_first(client: FlaskClient)
     )
 
 
+def test_the_profile_of_an_estimate_is_shown_in_its_columns(client: FlaskClient):
+    section = _section(
+        client.get("/record/1001").get_data(as_text=True), "cpt-20000001"
+    )
+    # Profile from, profile to and largest gap, in that order.
+    assert (
+        "<td>andrus_2007_pleistocene</td><td>boore_2004</td><td>200.00</td>"
+        "<td>0.20</td><td>-0.22</td><td>0.02</td><td>15.00</td><td>7.50</td>"
+    ) in section
+
+
 def test_a_borehole_shows_what_the_estimates_took(client: FlaskClient):
     text = client.get("/record/1002").get_data(as_text=True)
     section = _section(text, "borehole-30000001")
