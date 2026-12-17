@@ -123,13 +123,23 @@ About once a month the bot of the package `geotech_extract` (repository
 [ucgmsim/geotech_extract](https://github.com/ucgmsim/geotech_extract)) makes a
 new version. To put it on the site:
 
-**1. Find the version's folder.** The bot leaves each version it finished in a
-folder `upload/VERSION/` of its build, with a `SHA256SUMS.txt` beside the
-databases. The bot's own guide,
+**1. Find the version's folder.** Ask the bot for the last version that is up.
+The bot's own guide,
 [docs/the-bot.md](https://github.com/ucgmsim/geotech_extract/blob/main/docs/the-bot.md),
-says where its builds are. Its folders are closed to other accounts: look in
-them with `sudo ls`. For a build made by hand, give its `databases/` folder;
-the other files in it are left alone.
+says where the bot's folder and its program `gex` are.
+
+```bash
+gex bot status "<bot folder>/bot.toml"
+```
+
+Its line `Last version that is up: VERSION, since TIME, built in WORKSPACE.`
+gives both names: the folder is `WORKSPACE/upload/VERSION`, with a
+`SHA256SUMS.txt` beside the databases. Take no other folder, not even a newer
+one: a version's folder is there before the bot has finished with it. If you
+may not read the bot's folder, give the command with `sudo` and the full path
+of `gex`. Never change a file there: it is the build's own file under a second
+name. For a build made by hand, give its `databases/` folder; the other files in
+it are left alone.
 
 **2. Give the command**, with that folder in place of FOLDER. Give it inside
 `tmux` (or `screen`), so that a lost connection does not stop it; `tmux attach`
