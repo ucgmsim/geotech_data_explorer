@@ -74,6 +74,52 @@ def test_data_without_some_velocity_profiles_or_dilatometer_tests_is_accepted(
     )
 
 
+# A record merged into another answers 301, so the check asks for the first
+# test of each kind on a record that is not merged.
+@pytest.mark.parametrize(
+    ("merged", "into", "pages"),
+    [
+        # Every dilatometer test is on 1007, so none is asked for.
+        ("10000007", "10000006", "/, /record/1001, /record/1002"),
+        # The first sounding and the first velocity profile are on 1001; the
+        # next ones are on 1003 and 1007.
+        ("10000001", "10000003", "/, /record/1003, /record/1002, /record/1007"),
+    ],
+    ids=["1007 into 1006", "1001 into 1003"],
+)
+def test_the_tests_of_a_merged_record_are_not_asked_for(
+    data_dir: Path,
+    capsys: pytest.CaptureFixture[str],
+    merged: str,
+    into: str,
+    pages: str,
+) -> None:
+    _change(
+        data_dir / "curated.db",
+        "UPDATE record SET merged_into_record_id = ? WHERE record_id = ?",
+        into,
+        merged,
+    )
+    assert check_data.main([str(data_dir), "--render"]) == 0
+    assert capsys.readouterr().out.strip() == (
+        f"ok: build {BUILD_ID}, 5 soundings and boreholes on the map, pages: {pages}"
+    )
+
+
+def test_data_whose_soundings_are_all_on_merged_records_is_refused(
+    data_dir: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _change(data_dir / "curated.db", "DELETE FROM cpt_reading WHERE cpt_id = 20000003")
+    _change(data_dir / "curated.db", "DELETE FROM cpt WHERE cpt_id = 20000003")
+    _change(
+        data_dir / "curated.db",
+        "UPDATE record SET merged_into_record_id = 10000003 WHERE record_id = 10000001",
+    )
+    assert _refused(data_dir, capsys, "--render") == (
+        "refused: the databases hold no sounding"
+    )
+
+
 def test_a_page_of_a_dilatometer_test_that_fails_is_refused(
     data_dir: Path,
     capsys: pytest.CaptureFixture[str],

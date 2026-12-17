@@ -673,3 +673,8 @@ def test_the_caution_of_a_test(
     improvement: str | None, sounding_match: str, caution: str
 ):
     assert queries.caution(improvement, sounding_match) == caution
+
+
+def test_the_merged_records(conn: sqlite3.Connection):
+    # Record 1005 is merged into 1001.
+    assert queries.merged_records(conn) == {10000005}

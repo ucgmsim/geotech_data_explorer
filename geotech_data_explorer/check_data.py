@@ -6,10 +6,12 @@ Without ``--render`` it checks that the three databases are the ones this app
 reads and belong to one build. With ``--render`` it also makes the app on the
 folder and asks for the map, the health page and the record pages of the first
 sounding, the first borehole with an SPT test, and the first velocity profile
-and the first dilatometer test where there are any. A record page is asked for
-once, even if it holds more than one of these. So a page that cannot be made
-is found before the folder is served. Data that lacks a default correlation, a
-sounding or a borehole with an SPT test is refused; data without a velocity
+and the first dilatometer test where there are any. Each is the first of its
+kind on a record that NZGD did not merge into another, whose page would lead
+elsewhere. A record page is asked for once, even if it holds more than one of
+these. So a page that cannot be made is found before the folder is served.
+Data that lacks a default correlation, or a sounding or a borehole with an SPT
+test on a record that is not merged, is refused; data without a velocity
 profile or a dilatometer test is not.
 
 It writes nothing into the folder. A problem it knows is printed as one line
@@ -53,10 +55,13 @@ def _quiet(logger: logging.Logger) -> Iterator[None]:
         logger.handlers[:] = handlers
 
 
-def _nzgd_id_of_first_test(tests: pd.DataFrame, kind: str) -> int | None:
-    """Give the ``nzgd_id`` of the test of ``kind`` with the smallest ``test_id``,
-    or None if ``tests`` holds none of that kind."""
-    of_kind = tests[tests["test_kind"] == kind]
+def _nzgd_id_of_first_test(
+    tests: pd.DataFrame, kind: str, merged: set[int]
+) -> int | None:
+    """Give the ``nzgd_id`` of the test of ``kind`` with the smallest ``test_id``
+    whose record is not one of ``merged``, or None if ``tests`` holds no such
+    test."""
+    of_kind = tests[(tests["test_kind"] == kind) & ~tests["record_id"].isin(merged)]
     if of_kind.empty:
         return None
     return int(of_kind.sort_values("test_id").iloc[0]["nzgd_id"])
@@ -69,7 +74,8 @@ def _render(folder: Path, build: data.BuildInfo) -> str:
     ------
     data.DataError
         If the app cannot be made, the databases lack a default correlation,
-        a sounding or a borehole with an SPT test, or a page does not answer 200.
+        or a sounding or a borehole with an SPT test on a record that is not
+        merged, or a page does not answer 200.
     """
     with tempfile.TemporaryDirectory() as instance_folder:
         app = create_app(
@@ -98,18 +104,19 @@ def _render(folder: Path, build: data.BuildInfo) -> str:
                 constants.default_vs_to_vs30_correlation,
             )
             others = queries.other_tests(conn)
+            merged = queries.merged_records(conn)
         paths = ["/", "/health"]
         for kind, held in (
             ("cpt", "sounding"),
             ("borehole", "borehole with an SPT test"),
         ):
-            nzgd_id = _nzgd_id_of_first_test(tests, kind)
+            nzgd_id = _nzgd_id_of_first_test(tests, kind, merged)
             if nzgd_id is None:
                 raise data.DataError(f"the databases hold no {held}")
             paths.append(f"/record/{nzgd_id}")
         # The databases need not hold these two kinds of test.
         for kind in ("velocity_profile", "dilatometer"):
-            nzgd_id = _nzgd_id_of_first_test(others, kind)
+            nzgd_id = _nzgd_id_of_first_test(others, kind, merged)
             if nzgd_id is not None and f"/record/{nzgd_id}" not in paths:
                 paths.append(f"/record/{nzgd_id}")
         client = app.test_client()

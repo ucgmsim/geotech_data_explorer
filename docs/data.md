@@ -32,8 +32,9 @@ python -m geotech_data_explorer.check_data /path/to/folder --render
 
 It checks the files, then asks the app for the map and for the record page of
 the first sounding, the first borehole with an SPT test, the first velocity
-profile and the first dilatometer test. Data without a velocity profile or a
-dilatometer test is accepted. It prints one line with the build id, the number
+profile and the first dilatometer test, each on a record that NZGD did not merge
+into another (the page of a merged record leads to another page). Data without
+a velocity profile or a dilatometer test is accepted. It prints one line with the build id, the number
 of soundings and boreholes on the map and the pages it asked for, and exits
 with 0. Without `--render` it checks the files only.
 

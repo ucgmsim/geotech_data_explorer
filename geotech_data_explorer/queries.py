@@ -497,6 +497,28 @@ def record(conn: sqlite3.Connection, nzgd_id: int) -> dict | None:
     return found
 
 
+def merged_records(conn: sqlite3.Connection) -> set[int]:
+    """Give the ``record_id`` of every record that NZGD merged into another.
+
+    The page of such a record leads to the page of the record it was merged
+    into.
+
+    Parameters
+    ----------
+    conn : sqlite3.Connection
+        A connection from ``data.open_data``.
+
+    Returns
+    -------
+    set[int]
+        The ``record_id`` of each merged record.
+    """
+    rows = conn.execute(
+        "SELECT record_id FROM record WHERE merged_into_record_id IS NOT NULL"
+    )
+    return {row[0] for row in rows}
+
+
 def soundings(conn: sqlite3.Connection, record_id: int) -> pd.DataFrame:
     """Give the soundings of a record, in the order of ``cpt_id``.
 
