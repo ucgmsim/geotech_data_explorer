@@ -11,6 +11,7 @@
         <tr><th>Termination</th><td colspan="3">{{ sounding.termination_class or 'Not available' }}</td></tr>
     </table>
     </div>
+    <p><a href="{{ url_for('records.download_cpt_readings', nzgd_id=record.nzgd_id, cpt_id=sounding.cpt_id) }}">Download this sounding's readings (CSV)</a></p>
     {{ plots[sounding.cpt_id] | safe }}
     {% with vs30 = sounding_vs30[sounding.cpt_id], kind = "sounding" %}
     {% include "views/_vs30.html" %}

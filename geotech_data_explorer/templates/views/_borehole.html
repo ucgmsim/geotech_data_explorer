@@ -11,6 +11,7 @@
     </div>
     <h3>SPT tests</h3>
     {% if parts.tests %}
+    <p><a href="{{ url_for('records.download_spt_tests', nzgd_id=record.nzgd_id, borehole_id=borehole.borehole_id) }}">Download this borehole's SPT tests (CSV)</a></p>
     {{ parts.plot | safe }}
     <p>A refused test has no N value; the plot draws it as a cross at N = 50.</p>
     <div class="table-scroll">
@@ -26,6 +27,7 @@
     {% endif %}
     <h3>Soil layers</h3>
     {% if parts.layers %}
+    <p><a href="{{ url_for('records.download_soil_layers', nzgd_id=record.nzgd_id, borehole_id=borehole.borehole_id) }}">Download this borehole's soil layers (CSV)</a></p>
     <div class="table-scroll">
     <table>
         <tr><th>Top (m)</th><th>Bottom (m)</th><th>Thickness (m)</th><th>Soil types</th></tr>

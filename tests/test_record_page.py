@@ -191,3 +191,14 @@ def test_a_test_without_any_estimate_gives_its_reasons(client: FlaskClient):
 def test_a_borehole_that_was_not_estimated_says_so(client: FlaskClient):
     text = client.get("/record/1004").get_data(as_text=True)
     assert "No Vs30 estimate was attempted for this borehole." in text
+
+
+def test_an_n_value_of_zero_is_shown_as_zero(client: FlaskClient):
+    text = client.get("/record/1006").get_data(as_text=True)
+    assert "<td>4.00</td><td>0</td>" in text
+    assert "<td>4.00</td><td>Not available</td>" not in text
+
+
+def test_the_row_of_a_refused_test_has_its_words_and_no_n_value(client: FlaskClient):
+    text = client.get("/record/1002").get_data(as_text=True)
+    assert "<td>3.00</td><td>Not available</td><td>in the main drive</td>" in text

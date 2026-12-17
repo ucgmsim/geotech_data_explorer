@@ -10,6 +10,17 @@ from . import data, plotting, queries
 
 bp = flask.Blueprint("records", __name__)
 
+_SHOWN_SPT_COLUMNS = [
+    "depth_m",
+    "n_value",
+    "refusal",
+    "main_drive_blows",
+    "main_drive_penetration_mm",
+]
+
+# A spreadsheet runs a cell that begins with one of these as a formula.
+_FORMULA_STARTS = ("=", "+", "-", "@", "\t", "\r")
+
 
 @bp.app_template_filter("number")
 def format_number(value: object, precision: int = 2) -> str:
@@ -84,7 +95,9 @@ def record_page(nzgd_id: int):
         for borehole_id in map(int, boreholes["borehole_id"]):
             tests = queries.spt_tests(conn, borehole_id)
             borehole_parts[borehole_id] = {
-                "tests": tests.to_dict("records"),
+                # Only what the page shows: the text of the files stays out of
+                # the template and is offered in the download alone.
+                "tests": tests[_SHOWN_SPT_COLUMNS].to_dict("records"),
                 "layers": queries.soil_layers(conn, borehole_id).to_dict("records"),
                 "vs30": _vs30_part(conn, "borehole", borehole_id, foster),
                 "plot": plotting.spt_figure(tests).to_html(
@@ -102,4 +115,139 @@ def record_page(nzgd_id: int):
         sounding_vs30=sounding_vs30,
         boreholes=boreholes.to_dict("records"),
         borehole_parts=borehole_parts,
+    )
+
+
+def _safe_text(value: object) -> object:
+    """Put a quote before text that a spreadsheet would run as a formula.
+
+    Anything that is not text (numbers, empty cells) is returned as it is.
+    """
+    if isinstance(value, str) and value.startswith(_FORMULA_STARTS):
+        return "'" + value
+    return value
+
+
+def _csv_response(
+    table: pd.DataFrame, leading: dict[str, int], text_columns: list[str], name: str
+) -> flask.Response:
+    """Answer with a table as a CSV attachment.
+
+    Parameters
+    ----------
+    table : pd.DataFrame
+        The data columns, in the order they are to be written.
+    leading : dict[str, int]
+        Columns put in front of the data, each holding the one value given.
+    text_columns : list[str]
+        The columns of ``table`` that hold text from the source files; they are
+        guarded against being run as formulas by a spreadsheet.
+    name : str
+        The file name offered to the browser.
+    """
+    table = table.copy()
+    for column in text_columns:
+        table[column] = table[column].map(_safe_text)
+    for position, (column, value) in enumerate(leading.items()):
+        table.insert(position, column, value)
+    return flask.Response(
+        table.to_csv(index=False),
+        mimetype="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{name}"'},
+    )
+
+
+def _downloadable_record(conn: sqlite3.Connection, nzgd_id: int) -> dict:
+    """Give the record, or answer 404 if it is missing or merged into another."""
+    record = queries.record(conn, nzgd_id)
+    if record is None or record["merged_into_nzgd_id"] is not None:
+        flask.abort(404)
+    return record
+
+
+@bp.route("/record/<id:nzgd_id>/cpt/<id:cpt_id>/readings.csv")
+def download_cpt_readings(nzgd_id: int, cpt_id: int):
+    """Download the readings of one sounding."""
+    with data.open_data() as conn:
+        record = _downloadable_record(conn, nzgd_id)
+        soundings = queries.soundings(conn, record["record_id"])
+        held = soundings[soundings["cpt_id"] == cpt_id]
+        if held.empty:
+            flask.abort(404)
+        readings = queries.cpt_readings(conn, cpt_id)
+    readings.insert(0, "source_file", held["source_file"].iloc[0])
+    return _csv_response(
+        readings,
+        {"nzgd_id": nzgd_id, "cpt_id": cpt_id},
+        ["source_file"],
+        f"{record['record_name']}_cpt_{cpt_id}_readings.csv",
+    )
+
+
+def _borehole_row(
+    conn: sqlite3.Connection, record: dict, borehole_id: int
+) -> pd.Series:
+    """Give the row of a borehole of the record, or answer 404."""
+    boreholes = queries.boreholes(conn, record["record_id"])
+    held = boreholes[boreholes["borehole_id"] == borehole_id]
+    if held.empty:
+        flask.abort(404)
+    return held.iloc[0]
+
+
+@bp.route("/record/<id:nzgd_id>/borehole/<id:borehole_id>/spt_tests.csv")
+def download_spt_tests(nzgd_id: int, borehole_id: int):
+    """Download the SPT tests of one borehole, with the text of the file."""
+    with data.open_data() as conn:
+        record = _downloadable_record(conn, nzgd_id)
+        borehole = _borehole_row(conn, record, borehole_id)
+        tests = queries.spt_tests(conn, borehole_id)
+    tests.insert(0, "spt_source_file", borehole["spt_source_file"])
+    columns = [
+        "spt_source_file",
+        "depth_m",
+        "n_value",
+        "refusal",
+        "main_drive_blows",
+        "main_drive_penetration_mm",
+        "main_as_written",
+        "nval_as_written",
+        "reported_as_written",
+        "hammer_efficiency_percent",
+    ]
+    return _csv_response(
+        tests[columns],
+        {"nzgd_id": nzgd_id, "borehole_id": borehole_id},
+        [
+            "spt_source_file",
+            "refusal",
+            "main_as_written",
+            "nval_as_written",
+            "reported_as_written",
+        ],
+        f"{record['record_name']}_borehole_{borehole_id}_spt_tests.csv",
+    )
+
+
+@bp.route("/record/<id:nzgd_id>/borehole/<id:borehole_id>/soil_layers.csv")
+def download_soil_layers(nzgd_id: int, borehole_id: int):
+    """Download the soil layers of one borehole."""
+    with data.open_data() as conn:
+        record = _downloadable_record(conn, nzgd_id)
+        borehole = _borehole_row(conn, record, borehole_id)
+        layers = queries.soil_layers(conn, borehole_id)
+    layers.insert(0, "soil_source_file", borehole["soil_source_file"])
+    columns = [
+        "soil_source_file",
+        "layer_number",
+        "top_depth_m",
+        "bottom_depth_m",
+        "soil_types",
+        "thickness_m",
+    ]
+    return _csv_response(
+        layers[columns],
+        {"nzgd_id": nzgd_id, "borehole_id": borehole_id},
+        ["soil_source_file", "soil_types"],
+        f"{record['record_name']}_borehole_{borehole_id}_soil_layers.csv",
     )
