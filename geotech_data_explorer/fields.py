@@ -43,19 +43,24 @@ FIELDS: tuple[Field, ...] = (
         "record_name",
         "The name of the record: its type, an underscore and its NZGD number.",
     ),
-    _text("type_prefix", "CPT for a cone penetration test, BH for a borehole."),
+    _text(
+        "type_prefix",
+        "CPT for a cone penetration test, BH for a borehole, VS or VP for a velocity profile of S or P waves, DMT for a dilatometer test.",
+    ),
     _text("source_type", "The type of the record as the NZGD lists it."),
-    _text("test_kind", "The kind of test: cpt or borehole."),
+    _text(
+        "test_kind", "The kind of test: cpt, borehole, velocity_profile or dilatometer."
+    ),
     _number("test_id", "", "The number the database gives the test."),
     _number(
         "cpt_id",
         "",
-        "The number the database gives a cone penetration test; empty for a borehole.",
+        "The number the database gives a cone penetration test; empty for any other test.",
     ),
     _number(
         "borehole_id",
         "",
-        "The number the database gives a borehole; empty for a cone penetration test.",
+        "The number the database gives a borehole; empty for any other test.",
     ),
     _text("investigation_name", "The name the investigation was given."),
     _text(
@@ -125,9 +130,7 @@ FIELDS: tuple[Field, ...] = (
         "m",
         "The measured ground water level minus the Westerhoff 2018 level.",
     ),
-    _number(
-        "predrill_depth_m", "m", "The depth that was drilled before the cone went in."
-    ),
+    _number("predrill_depth_m", "m", "The depth that was drilled before the test."),
     _number("collapse_depth_m", "m", "The depth at which the hole collapsed."),
     _number("cone_area_ratio", "", "The net area ratio of the cone, between 0 and 1."),
     _text("termination_class", "Why the sounding stopped."),

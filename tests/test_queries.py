@@ -265,3 +265,178 @@ def test_a_foster_value_that_is_not_above_zero_gives_no_residual_and_no_warning(
         warnings.simplefilter("error")
         found = queries.vs30_estimates(conn, "cpt", 20000001, foster)
     assert found["log_residual"].isna().all()
+
+
+@pytest.fixture
+def others(conn: sqlite3.Connection) -> pd.DataFrame:
+    return queries.other_tests(conn)
+
+
+def test_the_other_tests_have_the_columns_and_types_of_the_map(
+    conn: sqlite3.Connection, others: pd.DataFrame
+):
+    tests = queries.map_tests(conn, *DEFAULTS)
+    assert list(others.columns) == list(tests.columns)
+    assert others.dtypes.to_dict() == tests.dtypes.to_dict()
+
+
+def test_every_velocity_profile_and_dilatometer_test_is_given(others: pd.DataFrame):
+    assert list(others["test_id"]) == [40000001, 40000002, 40000003, 50000001, 50000002]
+    assert list(others["type_prefix"]) == ["VS", "VS", "VP", "DMT", "DMT"]
+    assert list(others["test_kind"]) == ["velocity_profile"] * 3 + ["dilatometer"] * 2
+    assert list(others["record_name"]) == ["CPT_1001"] + ["DMT_1007"] * 4
+    assert list(others["min_depth_m"]) == [0.0, 1.0, 1.0, 1.0, 1.5]
+    assert list(others["max_depth_m"]) == [15.0, 3.0, 2.0, 2.0, 1.5]
+    assert list(others["reading_count"]) == [3, 3, 2, 2, 1]
+    assert not others["vs30_available"].any() and others["vs30"].isna().all()
+    assert others["cpt_id"].isna().all() and others["borehole_id"].isna().all()
+    assert others["measured_gwl_m"].tolist()[3] == 1.2
+    assert list(others["region"])[1] == "Wellington"
+
+
+def test_the_record_names_follow_the_rule_of_the_other_tests(
+    conn: sqlite3.Connection,
+):
+    assert queries.record(conn, 1001)["record_name"] == "CPT_1001"
+    assert queries.record(conn, 1007)["record_name"] == "DMT_1007"
+
+
+def test_the_velocity_profiles_of_a_record(conn: sqlite3.Connection):
+    found = queries.velocity_profiles(conn, 10000007)
+    assert found.columns.tolist() == [
+        "velocity_profile_id",
+        "wave_type",
+        "depth_kind",
+        "sounding_match",
+        "source_file",
+        "reading_count",
+        "min_depth_m",
+        "max_depth_m",
+    ]
+    assert found.values.tolist() == [
+        [40000002, "S", "point", "only", "DMT_1007.xlsx", 3, 1.0, 3.0],
+        [40000003, "P", "point", "unmatched", "DMT_1007 <b>.xlsx", 2, 1.0, 2.0],
+    ]
+    first = queries.velocity_profiles(conn, 10000001)
+    assert first.loc[0, ["min_depth_m", "max_depth_m"]].tolist() == [0.0, 15.0]
+    empty = queries.velocity_profiles(conn, 10000002)
+    assert empty.empty and empty.columns.tolist() == found.columns.tolist()
+
+
+def test_the_readings_of_a_velocity_profile(conn: sqlite3.Connection):
+    columns = [
+        "top_depth_m",
+        "bottom_depth_m",
+        "depth_m",
+        "velocity_m_per_s",
+        "lower_bound_m_per_s",
+        "upper_bound_m_per_s",
+    ]
+    interval = queries.velocity_readings(conn, 40000001)
+    assert interval.columns.tolist() == columns
+    assert set(interval.dtypes.astype(str)) == {"float64"}
+    assert interval.fillna(-1).values.tolist() == [
+        [0.0, 5.0, -1, 150.0, -1, -1],
+        [5.0, 10.0, -1, 200.0, -1, -1],
+        [12.0, 15.0, -1, 260.0, -1, -1],
+    ]
+    point = queries.velocity_readings(conn, 40000002)
+    assert point.fillna(-1).values.tolist() == [
+        [-1, -1, 1.0, 120.0, 110.0, 135.0],
+        [-1, -1, 2.0, 140.0, -1, -1],
+        [-1, -1, 3.0, 160.0, 150.0, 175.0],
+    ]
+    assert math.isnan(point.loc[1, "lower_bound_m_per_s"])
+    assert queries.velocity_readings(conn, 40000099).empty
+
+
+def test_the_dilatometer_tests_of_a_record(conn: sqlite3.Connection):
+    found = queries.dilatometers(conn, 10000007)
+    assert found.columns.tolist() == [
+        "dilatometer_id",
+        "sounding_match",
+        "source_file",
+        "reading_count",
+        "min_depth_m",
+        "max_depth_m",
+        "membrane_calibration_a_kpa",
+        "membrane_calibration_b_kpa",
+        "measured_gwl_m",
+        "measured_gwl_kind",
+        "assumed_gwl_m",
+        "assumed_gwl_kind",
+        "collapse_depth_m",
+        "predrill_depth_m",
+    ]
+    assert found["dilatometer_id"].tolist() == [50000001, 50000002]
+    first = found.iloc[0]
+    assert first[["sounding_match", "source_file", "reading_count"]].tolist() == [
+        "only",
+        "DMT_1007.xlsx",
+        2,
+    ]
+    assert first[
+        [
+            "min_depth_m",
+            "max_depth_m",
+            "membrane_calibration_a_kpa",
+            "membrane_calibration_b_kpa",
+            "measured_gwl_m",
+            "measured_gwl_kind",
+            "predrill_depth_m",
+        ]
+    ].tolist() == [1.0, 2.0, 15.0, 40.0, 1.2, "measured", 0.5]
+    second = found.iloc[1]
+    assert second["sounding_match"] == "unmatched"
+    assert second["min_depth_m"] == 1.5 and second["max_depth_m"] == 1.5
+    for name in (
+        "membrane_calibration_a_kpa",
+        "membrane_calibration_b_kpa",
+        "measured_gwl_m",
+        "assumed_gwl_m",
+        "collapse_depth_m",
+        "predrill_depth_m",
+    ):
+        assert math.isnan(second[name])
+    assert pd.isna(second["measured_gwl_kind"]) and pd.isna(second["assumed_gwl_kind"])
+    empty = queries.dilatometers(conn, 10000002)
+    assert empty.empty and empty.columns.tolist() == found.columns.tolist()
+
+
+def test_the_readings_of_a_dilatometer_test(conn: sqlite3.Connection):
+    found = queries.dilatometer_readings(conn, 50000001)
+    assert found.columns.tolist() == [
+        "depth_m",
+        "a_kpa",
+        "b_kpa",
+        "c_kpa",
+        "p0_kpa",
+        "p1_kpa",
+        "p2_kpa",
+    ]
+    assert set(found.dtypes.astype(str)) == {"float64"}
+    assert found.fillna(-1).values.tolist() == [
+        [1.0, 100.0, 200.0, -1, 105.0, 190.0, -1],
+        [2.0, 120.0, 240.0, -1, 126.0, -1, -1],
+    ]
+    second = queries.dilatometer_readings(conn, 50000002)
+    assert second.fillna(-1).values.tolist() == [[1.5, -1, -1, -1, 80.0, 150.0, -1]]
+    assert queries.dilatometer_readings(conn, 50000099).empty
+
+
+def test_with_no_such_tests_the_other_tests_are_an_empty_frame(data_dir: Path):
+    with data.open_data(data_dir) as conn:
+        tests = queries.map_tests(conn, *DEFAULTS)
+    with sqlite3.connect(data_dir / "curated.db") as writable:
+        for table in (
+            "velocity_reading",
+            "velocity_profile",
+            "dilatometer_reading",
+            "dilatometer",
+        ):
+            writable.execute(f"DELETE FROM {table}")
+    with data.open_data(data_dir) as conn:
+        empty = queries.other_tests(conn)
+    assert empty.empty
+    assert list(empty.columns) == list(tests.columns)
+    assert empty.dtypes.to_dict() == tests.dtypes.to_dict()

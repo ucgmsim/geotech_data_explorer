@@ -164,3 +164,23 @@ def test_blank_filter_and_size_limit(map_frame: pd.DataFrame):
         filters.filter_tests(map_frame, "x" * 2001)
     with pytest.raises(filters.QueryError, match="too complex"):
         filters.filter_tests(map_frame, " or ".join(["vs30 > 0"] * 50))
+
+
+@pytest.mark.parametrize(
+    "expression, count",
+    [
+        ('type_prefix == "DMT"', 2),
+        ('test_kind == "velocity_profile"', 3),
+        ("max_depth_m > 2.5", 2),
+        ("vs30 > 0", 0),
+        ("vs30_available == False", 5),
+        ('region == "Wellington"', 4),
+        ("measured_gwl_m.notna()", 1),
+    ],
+)
+def test_the_filters_count_the_velocity_profiles_and_dilatometer_tests(
+    data_dir: Path, expression: str, count: int
+):
+    with data.open_data(data_dir) as conn:
+        others = queries.other_tests(conn)
+    assert len(filters.filter_tests(others, expression)) == count

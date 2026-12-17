@@ -94,6 +94,65 @@ JOIN record r ON r.record_id = b.record_id
 WHERE r.source = 'nzgd'
 """
 
+# The name of a record: CPT where it holds a sounding, else BH where it holds a
+# borehole, else the type NZGD gives it. record() follows the same rule.
+_RECORD_NAME_SQL = """
+    CASE
+        WHEN EXISTS (SELECT 1 FROM cpt WHERE cpt.record_id = r.record_id) THEN 'CPT'
+        WHEN EXISTS (SELECT 1 FROM borehole WHERE borehole.record_id = r.record_id)
+            THEN 'BH'
+        ELSE r.source_type
+    END || '_' || CAST(r.source_record_id AS INTEGER) AS record_name
+"""
+
+_VELOCITY_SQL = f"""
+SELECT {_RECORD_COLUMNS}, {_RECORD_NAME_SQL},
+    CASE v.wave_type WHEN 'S' THEN 'VS' ELSE 'VP' END AS type_prefix,
+    'velocity_profile' AS test_kind,
+    v.velocity_profile_id AS test_id, NULL AS cpt_id, NULL AS borehole_id,
+    v.source_file, s.min_depth_m, s.max_depth_m, s.reading_count,
+    NULL AS measured_gwl_m, NULL AS measured_gwl_kind, NULL AS assumed_gwl_m,
+    NULL AS assumed_gwl_kind, NULL AS predrill_depth_m, NULL AS collapse_depth_m,
+    NULL AS cone_area_ratio, NULL AS termination_class,
+    NULL AS hammer_efficiency_percent, NULL AS borehole_diameter_mm,
+    NULL AS casing_diameter_mm
+FROM velocity_profile v
+JOIN (
+    SELECT velocity_profile_id,
+           min(coalesce(top_depth_m, depth_m)) AS min_depth_m,
+           max(coalesce(bottom_depth_m, depth_m)) AS max_depth_m,
+           count(*) AS reading_count
+    FROM velocity_reading
+    GROUP BY velocity_profile_id
+) s ON s.velocity_profile_id = v.velocity_profile_id
+JOIN record r ON r.record_id = v.record_id
+{_CONTEXT_JOINS}
+WHERE r.source = 'nzgd'
+"""
+
+_DILATOMETER_SQL = f"""
+SELECT {_RECORD_COLUMNS}, {_RECORD_NAME_SQL},
+    'DMT' AS type_prefix, 'dilatometer' AS test_kind,
+    d.dilatometer_id AS test_id, NULL AS cpt_id, NULL AS borehole_id,
+    d.source_file, s.min_depth_m, s.max_depth_m, s.reading_count,
+    d.measured_gwl_m, d.measured_gwl_kind, d.assumed_gwl_m, d.assumed_gwl_kind,
+    d.predrill_depth_m, d.collapse_depth_m, NULL AS cone_area_ratio,
+    NULL AS termination_class, NULL AS hammer_efficiency_percent,
+    NULL AS borehole_diameter_mm, NULL AS casing_diameter_mm
+FROM dilatometer d
+JOIN (
+    SELECT dilatometer_id,
+           min(depth_m) AS min_depth_m,
+           max(depth_m) AS max_depth_m,
+           count(*) AS reading_count
+    FROM dilatometer_reading
+    GROUP BY dilatometer_id
+) s ON s.dilatometer_id = d.dilatometer_id
+JOIN record r ON r.record_id = d.record_id
+{_CONTEXT_JOINS}
+WHERE r.source = 'nzgd'
+"""
+
 _ESTIMATE_SQL = """
 SELECT test_kind, test_id, vs_method, vs30_method, vs30_m_per_s, ln_stddev
 FROM vs30.vs30_estimate
@@ -187,9 +246,42 @@ def map_tests(
     tests = tests.merge(estimates, on=["test_kind", "test_id"], how="left")
 
     tests["record_name"] = tests["type_prefix"] + "_" + tests["nzgd_id"].astype(str)
+    return _in_the_types_of_the_fields(tests)
+
+
+def other_tests(conn: sqlite3.Connection) -> pd.DataFrame:
+    """Give one row for each velocity profile and each dilatometer test.
+
+    Only records of source ``nzgd`` are included. The rows have the columns
+    and types of ``map_tests``; the Vs30 and all that comes of it is empty,
+    as are ``cpt_id`` and ``borehole_id``.
+
+    Parameters
+    ----------
+    conn : sqlite3.Connection
+        A connection from ``data.open_data``.
+
+    Returns
+    -------
+    pd.DataFrame
+        A column for every field of ``FIELDS`` and also ``record_id``, ordered
+        by ``test_id``; empty if there are no such tests.
+    """
+    tests = pd.read_sql_query(
+        _VELOCITY_SQL + " UNION ALL " + _DILATOMETER_SQL + " ORDER BY test_id", conn
+    )
+    for name in ("vs30_method", "vs30", "vs30_ln_stddev"):
+        tests[name] = np.nan
+    return _in_the_types_of_the_fields(tests)
+
+
+def _in_the_types_of_the_fields(tests: pd.DataFrame) -> pd.DataFrame:
+    """Give ``record_id`` and the fields of ``FIELDS`` from what SQL gave."""
     # A column with no value at all comes back as plain objects full of None.
     for name in NUMBER_FIELDS & set(tests.columns):
-        tests[name] = pd.to_numeric(tests[name], errors="coerce")
+        tests[name] = pd.to_numeric(tests[name], errors="coerce").astype(float)
+    # With no row at all, the ids would come back as objects.
+    tests["record_id"] = tests["record_id"].astype("int64")
     tests["gwl_residual"] = tests["measured_gwl_m"] - tests["westerhoff_2018_gwl"]
     vs30 = tests["vs30"]
     foster = tests["foster_2019_vs30"]
@@ -332,6 +424,157 @@ def cpt_readings(conn: sqlite3.Connection, cpt_id: int) -> pd.DataFrame:
     for name in ("qc_mpa", "fs_mpa", "u2_mpa"):
         readings[name] = pd.to_numeric(readings[name], errors="coerce")
     return readings
+
+
+def velocity_profiles(conn: sqlite3.Connection, record_id: int) -> pd.DataFrame:
+    """Give the velocity profiles of a record, in the order of their ids.
+
+    Parameters
+    ----------
+    conn : sqlite3.Connection
+        A connection from ``data.open_data``.
+    record_id : int
+        The ``record_id`` of the record, as ``record`` gives it.
+
+    Returns
+    -------
+    pd.DataFrame
+        One row for each profile, with the number of its readings and the
+        depths of its shallowest top and deepest bottom (the depth of a
+        reading at a point is both); empty if the record has none.
+    """
+    found = pd.read_sql_query(
+        """
+        SELECT v.velocity_profile_id, v.wave_type, v.depth_kind,
+            v.sounding_match, v.source_file,
+            count(r.reading_number) AS reading_count,
+            min(coalesce(r.top_depth_m, r.depth_m)) AS min_depth_m,
+            max(coalesce(r.bottom_depth_m, r.depth_m)) AS max_depth_m
+        FROM velocity_profile v
+        LEFT JOIN velocity_reading r
+            ON r.velocity_profile_id = v.velocity_profile_id
+        WHERE v.record_id = ?
+        GROUP BY v.velocity_profile_id
+        ORDER BY v.velocity_profile_id
+        """,
+        conn,
+        params=(record_id,),
+    )
+    for name in ("min_depth_m", "max_depth_m"):
+        found[name] = pd.to_numeric(found[name], errors="coerce")
+    return found
+
+
+def velocity_readings(
+    conn: sqlite3.Connection, velocity_profile_id: int
+) -> pd.DataFrame:
+    """Give the readings of a velocity profile, in the order they were read.
+
+    Parameters
+    ----------
+    conn : sqlite3.Connection
+        A connection from ``data.open_data``.
+    velocity_profile_id : int
+        The ``velocity_profile_id`` of the profile.
+
+    Returns
+    -------
+    pd.DataFrame
+        The columns ``top_depth_m``, ``bottom_depth_m``, ``depth_m``,
+        ``velocity_m_per_s``, ``lower_bound_m_per_s`` and
+        ``upper_bound_m_per_s``, all float; what a reading does not give is
+        empty.
+    """
+    readings = pd.read_sql_query(
+        """
+        SELECT top_depth_m, bottom_depth_m, depth_m, velocity_m_per_s,
+            lower_bound_m_per_s, upper_bound_m_per_s
+        FROM velocity_reading
+        WHERE velocity_profile_id = ?
+        ORDER BY reading_number
+        """,
+        conn,
+        params=(velocity_profile_id,),
+    )
+    return readings.apply(pd.to_numeric, errors="coerce").astype(float)
+
+
+def dilatometers(conn: sqlite3.Connection, record_id: int) -> pd.DataFrame:
+    """Give the dilatometer tests of a record, in the order of their ids.
+
+    Parameters
+    ----------
+    conn : sqlite3.Connection
+        A connection from ``data.open_data``.
+    record_id : int
+        The ``record_id`` of the record, as ``record`` gives it.
+
+    Returns
+    -------
+    pd.DataFrame
+        One row for each test, with the number of its readings and their
+        shallowest and deepest depth; empty if the record has none.
+    """
+    found = pd.read_sql_query(
+        """
+        SELECT d.dilatometer_id, d.sounding_match, d.source_file,
+            count(r.reading_number) AS reading_count,
+            min(r.depth_m) AS min_depth_m, max(r.depth_m) AS max_depth_m,
+            d.membrane_calibration_a_kpa, d.membrane_calibration_b_kpa,
+            d.measured_gwl_m, d.measured_gwl_kind, d.assumed_gwl_m,
+            d.assumed_gwl_kind, d.collapse_depth_m, d.predrill_depth_m
+        FROM dilatometer d
+        LEFT JOIN dilatometer_reading r ON r.dilatometer_id = d.dilatometer_id
+        WHERE d.record_id = ?
+        GROUP BY d.dilatometer_id
+        ORDER BY d.dilatometer_id
+        """,
+        conn,
+        params=(record_id,),
+    )
+    # A column with no value at all comes back as plain objects full of None.
+    for name in (
+        "min_depth_m",
+        "max_depth_m",
+        "membrane_calibration_a_kpa",
+        "membrane_calibration_b_kpa",
+        "measured_gwl_m",
+        "assumed_gwl_m",
+        "collapse_depth_m",
+        "predrill_depth_m",
+    ):
+        found[name] = pd.to_numeric(found[name], errors="coerce")
+    return found
+
+
+def dilatometer_readings(conn: sqlite3.Connection, dilatometer_id: int) -> pd.DataFrame:
+    """Give the readings of a dilatometer test, in the order they were read.
+
+    Parameters
+    ----------
+    conn : sqlite3.Connection
+        A connection from ``data.open_data``.
+    dilatometer_id : int
+        The ``dilatometer_id`` of the test.
+
+    Returns
+    -------
+    pd.DataFrame
+        The columns ``depth_m``, ``a_kpa``, ``b_kpa``, ``c_kpa``, ``p0_kpa``,
+        ``p1_kpa`` and ``p2_kpa``, all float; what a reading does not give is
+        empty.
+    """
+    readings = pd.read_sql_query(
+        """
+        SELECT depth_m, a_kpa, b_kpa, c_kpa, p0_kpa, p1_kpa, p2_kpa
+        FROM dilatometer_reading
+        WHERE dilatometer_id = ?
+        ORDER BY reading_number
+        """,
+        conn,
+        params=(dilatometer_id,),
+    )
+    return readings.apply(pd.to_numeric, errors="coerce").astype(float)
 
 
 def boreholes(conn: sqlite3.Connection, record_id: int) -> pd.DataFrame:

@@ -141,9 +141,10 @@ FINDINGS = [
 # test_kind, test_id, finding_id, quantity
 VALUE_SOURCES = [("cpt", 20000001, 1, "groundwater level")]
 
-# A velocity profile of the seismic sounding of record 1001, and a dilatometer
-# test of record 1007. The app does not show either kind yet, so neither is on
-# the map.
+# Three velocity profiles and two dilatometer tests. Record 1001 holds a
+# profile of S waves read in intervals beside its sounding; record 1007 holds
+# a profile of S waves and one of P waves, read at points, and two dilatometer
+# tests, one of them with every optional fact and one with none.
 VELOCITY_PROFILES = [
     {
         "velocity_profile_id": 40000001,
@@ -158,11 +159,38 @@ VELOCITY_PROFILES = [
         "source_kind": "file of the investigation",
         "test_comment": "HIDDENVSCOMMENT",
     },
+    {
+        "velocity_profile_id": 40000002,
+        "record_id": 10000007,
+        "wave_type": "S",
+        "depth_kind": "point",
+        "sounding_match": "only",
+        "source_file": "DMT_1007.xlsx",
+        "source_column": "HIDDENVSCOLUMN",
+        "source_kind": "file of the investigation",
+    },
+    {
+        "velocity_profile_id": 40000003,
+        "record_id": 10000007,
+        "wave_type": "P",
+        "depth_kind": "point",
+        "sounding_match": "unmatched",
+        "source_file": "DMT_1007 <b>.xlsx",
+        "source_column": "HIDDENVSCOLUMN",
+        "source_kind": "file of the investigation",
+    },
 ]
-# velocity_profile_id, reading_number, top_depth_m, bottom_depth_m, velocity_m_per_s
+# velocity_profile_id, reading_number, top_depth_m, bottom_depth_m, depth_m,
+# velocity_m_per_s, lower_bound_m_per_s, upper_bound_m_per_s
 VELOCITY_READINGS = [
-    (40000001, 1, 0.0, 5.0, 150.0),
-    (40000001, 2, 5.0, 10.0, 200.0),
+    (40000001, 1, 0.0, 5.0, None, 150.0, None, None),
+    (40000001, 2, 5.0, 10.0, None, 200.0, None, None),
+    (40000001, 3, 12.0, 15.0, None, 260.0, None, None),
+    (40000002, 1, None, None, 1.0, 120.0, 110.0, 135.0),
+    (40000002, 2, None, None, 2.0, 140.0, None, None),
+    (40000002, 3, None, None, 3.0, 160.0, 150.0, 175.0),
+    (40000003, 1, None, None, 1.0, 1400.0, None, None),
+    (40000003, 2, None, None, 2.0, 1500.0, None, None),
 ]
 
 DILATOMETERS = [
@@ -175,14 +203,28 @@ DILATOMETERS = [
         "test_name": "HIDDENDMTNAME",
         "push": "HIDDENDMTPUSH",
         "source_kind": "file of the investigation",
+        "membrane_calibration_a_kpa": 15.0,
+        "membrane_calibration_b_kpa": 40.0,
         "test_comment": "HIDDENDMTCOMMENT",
         "reader_marks": "HIDDENDMTMARKS",
+        "measured_gwl_m": 1.2,
+        "measured_gwl_kind": "measured",
+        "predrill_depth_m": 0.5,
+    },
+    {
+        "dilatometer_id": 50000002,
+        "record_id": 10000007,
+        "sounding_match": "unmatched",
+        "source_file": "DMT_1007_b.xlsx",
+        "source_kind": "file of the investigation",
     },
 ]
-# dilatometer_id, reading_number, depth_m, a_kpa, b_kpa
+# dilatometer_id, reading_number, depth_m, a_kpa, b_kpa, c_kpa, p0_kpa, p1_kpa,
+# p2_kpa
 DILATOMETER_READINGS = [
-    (50000001, 1, 1.0, 100.0, 200.0),
-    (50000001, 2, 2.0, 120.0, 240.0),
+    (50000001, 1, 1.0, 100.0, 200.0, None, 105.0, 190.0, None),
+    (50000001, 2, 2.0, 120.0, 240.0, None, 126.0, None, None),
+    (50000002, 1, 1.5, None, None, None, 80.0, 150.0, None),
 ]
 
 BOREHOLES = [
@@ -472,31 +514,48 @@ def make_curated(path: Path, build_id: str, role: str, schema_version: int) -> N
         )
     for profile in VELOCITY_PROFILES:
         insert(conn, "velocity_profile", profile)
-    for profile_id, number, top, bottom, velocity in VELOCITY_READINGS:
+    for row in VELOCITY_READINGS:
         insert(
             conn,
             "velocity_reading",
-            {
-                "velocity_profile_id": profile_id,
-                "reading_number": number,
-                "top_depth_m": top,
-                "bottom_depth_m": bottom,
-                "velocity_m_per_s": velocity,
-            },
+            dict(
+                zip(
+                    (
+                        "velocity_profile_id",
+                        "reading_number",
+                        "top_depth_m",
+                        "bottom_depth_m",
+                        "depth_m",
+                        "velocity_m_per_s",
+                        "lower_bound_m_per_s",
+                        "upper_bound_m_per_s",
+                    ),
+                    row,
+                )
+            ),
         )
     for dilatometer in DILATOMETERS:
         insert(conn, "dilatometer", dilatometer)
-    for dilatometer_id, number, depth, a_kpa, b_kpa in DILATOMETER_READINGS:
+    for row in DILATOMETER_READINGS:
         insert(
             conn,
             "dilatometer_reading",
-            {
-                "dilatometer_id": dilatometer_id,
-                "reading_number": number,
-                "depth_m": depth,
-                "a_kpa": a_kpa,
-                "b_kpa": b_kpa,
-            },
+            dict(
+                zip(
+                    (
+                        "dilatometer_id",
+                        "reading_number",
+                        "depth_m",
+                        "a_kpa",
+                        "b_kpa",
+                        "c_kpa",
+                        "p0_kpa",
+                        "p1_kpa",
+                        "p2_kpa",
+                    ),
+                    row,
+                )
+            ),
         )
     for borehole in BOREHOLES:
         insert(conn, "borehole", borehole)
