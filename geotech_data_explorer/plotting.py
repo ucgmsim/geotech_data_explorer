@@ -280,8 +280,8 @@ def spt_figure(tests: pd.DataFrame) -> go.Figure:
     """Plot the SPT tests of a borehole: N against depth, depth downwards.
 
     ``tests`` is a frame of ``queries.spt_tests``. The tests with an N value
-    are joined by a line. A refused test has no N value, so a cross at N = 50
-    marks its depth. A kind that has no test gets no trace.
+    are joined by steps: each value holds until half-way to the next test. A
+    refused test has no N value, so a cross at N = 50 marks its depth. A kind that has no test gets no trace.
     """
     figure = go.Figure()
     depth = _numeric(tests["depth_m"])
@@ -293,6 +293,7 @@ def spt_figure(tests: pd.DataFrame) -> go.Figure:
                 x=n_value[has_n],
                 y=depth[has_n],
                 mode="lines+markers",
+                line_shape="vhv",
                 name="N value",
                 hovertemplate="N = %{x:.0f} at %{y:.2f} m<extra></extra>",
             )

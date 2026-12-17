@@ -150,6 +150,8 @@ def test_the_spt_tests_of_a_borehole_are_drawn(data_dir: Path):
         zero = plotting.spt_figure(queries.spt_tests(conn, 30000003))
     assert [trace.name for trace in both.data] == ["N value", "Refused"]
     assert list(both.data[0].x) == [12, 30] and list(both.data[0].y) == [1.5, 4.5]
+    # Steps that change half-way between two tests, never a slanted line.
+    assert both.data[0].line.shape == "vhv"
     assert list(both.data[1].x) == [50] and list(both.data[1].y) == [3.0]
     assert both.data[1].marker.symbol == "x"
     assert "in the main drive" in both.data[1].hovertext[0]
