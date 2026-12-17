@@ -387,7 +387,8 @@ def test_the_table_of_each_kind_of_test(client: FlaskClient):
     assert (
         "Readings 3 Depth of each reading one depth "
         "Minimum depth (m) 1.00 Maximum depth (m) 3.00 "
-        "Matched to this record it is the only one in its file"
+        "Matched to this record its name does not say, but no other sheet of its "
+        "file has such a test"
     ) in _rows(_section(text, "velocity_profile-40000002"))
     assert "Matched to this record not known" in _rows(
         _section(text, "velocity_profile-40000003")
@@ -399,7 +400,8 @@ def test_the_table_of_each_kind_of_test(client: FlaskClient):
         "Measured groundwater depth (m) 1.20 (measured) "
         "Assumed groundwater depth (m) Not available "
         "Pre-drill depth (m) 0.50 Collapse depth (m) Not available "
-        "Matched to this record it is the only one in its file"
+        "Matched to this record its name does not say, but no other sheet of its "
+        "file has such a test"
     ) in _rows(_section(text, "dilatometer-50000001"))
     assert "Matched to this record not known" in _rows(
         _section(text, "dilatometer-50000002")

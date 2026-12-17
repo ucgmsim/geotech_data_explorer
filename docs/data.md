@@ -77,7 +77,8 @@ One file can hold the tests of several investigations. The column
 its record:
 
 - `matched`: its name in the file agrees with the name of the investigation;
-- `only`: it is the only one in its file;
+- `only`: its name does not say, but no other sheet of its file has such a
+  test (one sheet can hold several, such as an S and a P column);
 - `unmatched`: its file holds other tests too, and does not say which one is this
   investigation's.
 

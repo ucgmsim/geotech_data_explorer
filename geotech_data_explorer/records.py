@@ -23,10 +23,12 @@ _SHOWN_SPT_COLUMNS = [
 _FORMULA_STARTS = ("=", "+", "-", "@", "\t", "\r")
 
 # How a velocity profile or a dilatometer test was found to belong to its
-# record (its column sounding_match), as the record page says it.
+# record (its column sounding_match), as the record page says it. A test is
+# "only" when no other sheet of its file has a test of its kind; one sheet can
+# hold several, such as an S and a P column.
 _MATCH_WORDS = {
     "matched": "its name agrees with the investigation's name",
-    "only": "it is the only one in its file",
+    "only": "its name does not say, but no other sheet of its file has such a test",
     "unmatched": "not known",
 }
 # Shown above the table of a test that is not known to belong to its record.
