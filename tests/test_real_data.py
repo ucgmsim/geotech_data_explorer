@@ -222,7 +222,8 @@ def _first_sounding_with_hidden_text(
     conn: sqlite3.Connection,
 ) -> tuple[int, int, int] | None:
     """Give (nzgd_id, record_id, cpt_id) of the first sounding that has a text,
-    of at least MIN_HIDDEN_TEXT_LENGTH characters, that is never shown and is on a record that is not merged into another."""
+    of at least MIN_HIDDEN_TEXT_LENGTH characters, that is never shown and is on a
+    record that is not merged into another."""
     has_text = " OR ".join(
         f"length(coalesce(c.{name}, '')) >= {MIN_HIDDEN_TEXT_LENGTH}"
         for name in HIDDEN_CPT_COLUMNS

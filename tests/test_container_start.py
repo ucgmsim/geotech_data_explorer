@@ -110,11 +110,14 @@ def test_container_termination_stops_both_servers(
             process.wait()
 
 
-def test_a_missing_data_folder_stops_the_start(
-    server_environment: dict[str, str], tmp_path: Path
+@pytest.mark.parametrize("kind", ["missing", "a file"])
+def test_an_unreadable_data_folder_stops_the_start(
+    server_environment: dict[str, str], tmp_path: Path, kind: str
 ):
-    missing = tmp_path / "no_such_folder"
-    server_environment["GEOTECH_DATA_DIR"] = str(missing)
+    not_a_folder = tmp_path / "no_such_folder"
+    if kind == "a file":
+        not_a_folder.write_text("a file stands where the folder should be")
+    server_environment["GEOTECH_DATA_DIR"] = str(not_a_folder)
     done = subprocess.run(
         ["bash", str(START_SCRIPT)],
         env=server_environment,
@@ -124,7 +127,9 @@ def test_a_missing_data_folder_stops_the_start(
         check=False,
     )
     assert done.returncode == 1
-    assert done.stderr == (f"The configured data folder is not readable: {missing}\n")
+    assert done.stderr == (
+        f"The configured data folder is not readable: {not_a_folder}\n"
+    )
     assert not (tmp_path / "nginx.pid").exists()
     assert not (tmp_path / "uwsgi.pid").exists()
 
