@@ -235,7 +235,8 @@ def cpt_figure(readings: pd.DataFrame) -> go.Figure:
     """Plot a sounding's trace: three panels side by side, depth downwards.
 
     ``readings`` is a frame of ``queries.cpt_readings``. A channel with no
-    value at all gives an empty panel with the note "Not measured".
+    value at all gives an empty panel with the note "Not measured". The line
+    breaks where readings are missing.
     """
     figure = make_subplots(
         rows=1,
@@ -247,12 +248,13 @@ def cpt_figure(readings: pd.DataFrame) -> go.Figure:
     depth = readings["depth_m"]
     for column, (name, title) in enumerate(CPT_CHANNELS, start=1):
         values = _numeric(readings[name])
-        measured = values.notna()
+        measured = values.notna().any()
         figure.add_trace(
             go.Scatter(
-                x=values[measured],
-                y=depth[measured],
+                x=values if measured else [],
+                y=depth if measured else [],
                 mode="lines",
+                connectgaps=False,
                 name=title,
                 showlegend=False,
                 hovertemplate="%{x:.3f} MPa at %{y:.2f} m<extra></extra>",
@@ -260,7 +262,7 @@ def cpt_figure(readings: pd.DataFrame) -> go.Figure:
             row=1,
             col=column,
         )
-        if not measured.any():
+        if not measured:
             # Plotly names the first axis "x", not "x1".
             axis = "" if column == 1 else column
             figure.add_annotation(

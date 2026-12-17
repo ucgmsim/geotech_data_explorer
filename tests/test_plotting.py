@@ -130,7 +130,7 @@ def test_a_sounding_without_readings_has_three_notes():
     assert _notes(figure).count("Not measured") == 3
 
 
-def test_one_missing_value_among_others_is_no_note():
+def test_the_line_of_a_sounding_breaks_where_readings_are_missing():
     readings = pd.DataFrame(
         {
             "depth_m": [1.0, 2.0, 3.0],
@@ -140,7 +140,15 @@ def test_one_missing_value_among_others_is_no_note():
         }
     )
     figure = plotting.cpt_figure(readings)
-    assert [len(trace.y) for trace in figure.data] == [3, 2, 3]
+    # The missing reading stays in the trace, as a gap: without it, the line
+    # would run on from 1 m to 3 m as if it had been measured there.
+    assert [list(pd.isna(trace.x)) for trace in figure.data] == [
+        [False, False, False],
+        [False, True, False],
+        [False, False, False],
+    ]
+    assert [list(trace.y) for trace in figure.data] == [[1.0, 2.0, 3.0]] * 3
+    assert not any(trace.connectgaps for trace in figure.data)
     assert _notes(figure).count("Not measured") == 0
 
 
