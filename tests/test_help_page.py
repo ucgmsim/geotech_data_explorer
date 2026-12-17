@@ -7,6 +7,7 @@ from geotech_data_explorer import fields
 EXAMPLES = [
     '(vs30 < 200) & (region == "Canterbury")',
     'type_prefix == "BH"',
+    'type_prefix == "VS"',
     "max_depth_m > 20",
     'investigation_date > "2020-01-01"',
     "measured_gwl_m.notna()",
@@ -77,6 +78,21 @@ def test_the_map_says_what_the_estimates_are(client: FlaskClient):
         in text
     )
     assert "query_help#vs30-methods" in text
+
+
+def test_the_help_page_says_which_tests_have_no_estimate(client: FlaskClient):
+    text = client.get("/query_help").get_data(as_text=True)
+    assert (
+        "<code>type_prefix == &#34;VS&#34;</code> - velocity profiles of S waves only"
+        in text
+    )
+    assert "Velocity profiles and dilatometer tests have no Vs30 estimate." in text
+    # The example picks the profiles of S waves alone.
+    shown = client.get("/", query_string={"query": 'type_prefix == "VS"'}).get_data(
+        as_text=True
+    )
+    assert "Showing 0 tests from 0 NZGD records" in shown
+    assert "2 velocity profiles and 0 dilatometer tests." in shown
 
 
 def test_the_help_page_gives_the_rule_of_a_missing_value(client: FlaskClient):

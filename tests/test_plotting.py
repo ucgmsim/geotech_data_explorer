@@ -2,6 +2,7 @@
 plots of a sounding's trace, of a borehole's SPT tests, of a velocity profile
 and of a dilatometer test."""
 
+import json
 from pathlib import Path
 
 import pandas as pd
@@ -21,13 +22,32 @@ def map_frame(data_dir: Path) -> pd.DataFrame:
     return frame
 
 
+@pytest.fixture
+def other_frame(data_dir: Path) -> pd.DataFrame:
+    """The velocity profiles and dilatometer tests, each with an address of its own."""
+    with data.open_data(data_dir) as conn:
+        frame = queries.other_tests(conn)
+    frame["test_url"] = [f"/test/{test_id}" for test_id in frame["test_id"]]
+    return frame
+
+
+@pytest.fixture
+def no_others(other_frame: pd.DataFrame) -> pd.DataFrame:
+    return other_frame.iloc[:0]
+
+
 STATIONS = pd.DataFrame(columns=["lat", "lon", "name"])
+ONE_STATION = pd.DataFrame({"lat": [-41.0], "lon": [174.0], "name": ["Station A"]})
 # The correlations of map_frame, for each kind of test.
 CORRELATIONS = {"cpt": "andrus_2007_pleistocene", "borehole": "brandenberg_2010"}
 
 
-def test_unavailable_markers_and_shared_size_scale(map_frame: pd.DataFrame):
-    figure, mapped = plotting.map_figure(map_frame, "vs30", STATIONS, CORRELATIONS)
+def test_unavailable_markers_and_shared_size_scale(
+    map_frame: pd.DataFrame, no_others: pd.DataFrame
+):
+    figure, mapped = plotting.map_figure(
+        map_frame, "vs30", STATIONS, CORRELATIONS, no_others
+    )
     assert mapped == 5
     missing, available = figure.data
     assert len(missing.lat) == 3 and len(available.lat) == 2
@@ -38,7 +58,11 @@ def test_unavailable_markers_and_shared_size_scale(map_frame: pd.DataFrame):
     # Filtering to tests without estimates still produces visible minimum
     # markers and avoids zero/NaN size references.
     figure, mapped = plotting.map_figure(
-        map_frame.loc[~map_frame.vs30_available], "vs30", STATIONS, CORRELATIONS
+        map_frame.loc[~map_frame.vs30_available],
+        "vs30",
+        STATIONS,
+        CORRELATIONS,
+        no_others,
     )
     assert mapped == 3
     assert figure.data[0].marker.sizeref > 0
@@ -50,9 +74,11 @@ def _hover(figure: go.Figure) -> dict[str, list]:
 
 
 def test_the_hover_text_names_the_test_the_correlation_and_the_method(
-    map_frame: pd.DataFrame,
+    map_frame: pd.DataFrame, no_others: pd.DataFrame
 ):
-    figure, _ = plotting.map_figure(map_frame, "type_prefix", STATIONS, CORRELATIONS)
+    figure, _ = plotting.map_figure(
+        map_frame, "type_prefix", STATIONS, CORRELATIONS, no_others
+    )
     hover = _hover(figure)
     assert hover["Sounding 20000001"][2:5] == [
         "CPT_1001_a.xlsx",
@@ -66,7 +92,9 @@ def test_the_hover_text_names_the_test_the_correlation_and_the_method(
     assert hover["Borehole 30000003"][2] == "BH_1006 &lt;b&gt;.pdf"
 
 
-def test_the_hover_text_names_the_correlation_of_each_kind(data_dir: Path):
+def test_the_hover_text_names_the_correlation_of_each_kind(
+    data_dir: Path, no_others: pd.DataFrame
+):
     with data.open_data(data_dir) as conn:
         frame = queries.map_tests(conn, "mcgann_2015", "kwak_2015", "boore_2004")
     frame["test_url"] = "/record"
@@ -75,6 +103,7 @@ def test_the_hover_text_names_the_correlation_of_each_kind(data_dir: Path):
         "vs30",
         STATIONS,
         {"cpt": "mcgann_2015", "borehole": "kwak_2015"},
+        no_others,
     )
     hover = _hover(figure)
     assert hover["Sounding 20000001"][4] == "210.00 m/s (mcgann_2015, boore_2004)"
@@ -83,9 +112,13 @@ def test_the_hover_text_names_the_correlation_of_each_kind(data_dir: Path):
 
 # Carried over from the tests of the old app: an extreme Vs30 limits the colour
 # scale only; the histogram and the hover keep the value as it is.
-def test_an_extreme_vs30_limits_only_the_colour_scale(map_frame: pd.DataFrame):
+def test_an_extreme_vs30_limits_only_the_colour_scale(
+    map_frame: pd.DataFrame, no_others: pd.DataFrame
+):
     map_frame.loc[map_frame["test_id"] == 20000002, "vs30"] = 100000.0
-    figure, _ = plotting.map_figure(map_frame, "vs30", STATIONS, CORRELATIONS)
+    figure, _ = plotting.map_figure(
+        map_frame, "vs30", STATIONS, CORRELATIONS, no_others
+    )
     assert figure.layout.coloraxis.cmax < 100000.0
     assert "100000.00 m/s (andrus_2007_pleistocene, direct)" in [
         row[4] for row in figure.data[1].customdata
@@ -96,6 +129,139 @@ def test_an_extreme_vs30_limits_only_the_colour_scale(map_frame: pd.DataFrame):
 
 def _notes(figure: go.Figure) -> list[str]:
     return [note.text for note in figure.layout.annotations]
+
+
+NO_MATCH = "No tests match this selection with available coordinates."
+
+
+def test_the_other_tests_are_two_layers_of_their_own(
+    map_frame: pd.DataFrame, other_frame: pd.DataFrame, no_others: pd.DataFrame
+):
+    figure, mapped = plotting.map_figure(
+        map_frame, "vs30", ONE_STATION, CORRELATIONS, other_frame
+    )
+    alone, _ = plotting.map_figure(
+        map_frame, "vs30", ONE_STATION, CORRELATIONS, no_others
+    )
+    *before, stations = [trace.name for trace in alone.data]
+    assert stations == "GeoNet stations"
+    # After the soundings and boreholes, before the stations, and the smaller
+    # markers of the profiles on the larger ones of the dilatometer tests.
+    assert [trace.name for trace in figure.data] == before + [
+        "Dilatometer tests",
+        "Velocity profiles",
+        "GeoNet stations",
+    ]
+    assert mapped == 10
+    dilatometers, profiles = figure.data[-3:-1]
+    assert len(dilatometers.lat) == 2 and len(profiles.lat) == 3
+    assert (dilatometers.marker.color, dilatometers.marker.size) == ("#0b4f9e", 13)
+    assert (profiles.marker.color, profiles.marker.size) == ("#008f6b", 8)
+    assert dilatometers.showlegend and profiles.showlegend
+
+
+def test_the_hover_text_of_a_velocity_profile_and_a_dilatometer_test(
+    map_frame: pd.DataFrame, other_frame: pd.DataFrame
+):
+    figure, _ = plotting.map_figure(
+        map_frame, "vs30", STATIONS, CORRELATIONS, other_frame
+    )
+    hover = _hover(figure)
+    # The address of the test, what it is, its file, its maximum depth and
+    # its number of readings.
+    assert hover["S-wave velocity profile 40000001"] == [
+        "/test/40000001",
+        "S-wave velocity profile 40000001",
+        "CPT_1001_a.xlsx",
+        "15.00",
+        "3",
+    ]
+    assert hover["P-wave velocity profile 40000003"][2] == "DMT_1007 &lt;b&gt;.xlsx"
+    assert hover["Dilatometer test 50000001"] == [
+        "/test/50000001",
+        "Dilatometer test 50000001",
+        "DMT_1007.xlsx",
+        "2.00",
+        "2",
+    ]
+    dilatometers, profiles = figure.data[-2:]
+    assert list(profiles.hovertext) == ["CPT_1001", "DMT_1007", "DMT_1007"]
+    assert list(dilatometers.hovertext) == ["DMT_1007", "DMT_1007"]
+    for trace in (dilatometers, profiles):
+        assert trace.hovertemplate == (
+            "<b>%{hovertext}</b><br>%{customdata[1]}<br>%{customdata[2]}"
+            "<br>Maximum depth: %{customdata[3]} m"
+            "<br>Readings: %{customdata[4]}<extra></extra>"
+        )
+
+
+@pytest.mark.parametrize("colour_by", list(plotting.LABELS))
+def test_the_other_tests_are_never_coloured_by_the_chosen_value(
+    map_frame: pd.DataFrame,
+    other_frame: pd.DataFrame,
+    no_others: pd.DataFrame,
+    colour_by: str,
+):
+    figure, _ = plotting.map_figure(
+        map_frame, colour_by, STATIONS, CORRELATIONS, other_frame
+    )
+    alone, _ = plotting.map_figure(
+        map_frame, colour_by, STATIONS, CORRELATIONS, no_others
+    )
+    dilatometers, profiles = figure.data[-2:]
+    assert (dilatometers.marker.color, profiles.marker.color) == ("#0b4f9e", "#008f6b")
+    # The soundings and boreholes, their colour scale and their marker sizes
+    # are as they are without the other tests.
+    shown, shown_alone = json.loads(figure.to_json()), json.loads(alone.to_json())
+    assert shown["data"][:-2] == shown_alone["data"]
+    assert shown["layout"] == shown_alone["layout"]
+
+
+def test_a_kind_without_tests_gets_no_layer(
+    map_frame: pd.DataFrame, other_frame: pd.DataFrame, no_others: pd.DataFrame
+):
+    dilatometers = other_frame[other_frame["test_kind"] == "dilatometer"]
+    figure, mapped = plotting.map_figure(
+        map_frame, "vs30", STATIONS, CORRELATIONS, dilatometers
+    )
+    names = [trace.name for trace in figure.data]
+    assert names[-1] == "Dilatometer tests" and "Velocity profiles" not in names
+    assert mapped == 7
+    figure, mapped = plotting.map_figure(
+        map_frame, "vs30", STATIONS, CORRELATIONS, no_others
+    )
+    names = [trace.name for trace in figure.data]
+    assert "Dilatometer tests" not in names and "Velocity profiles" not in names
+    assert mapped == 5
+
+
+def test_an_other_test_without_coordinates_is_not_on_the_map(
+    map_frame: pd.DataFrame, other_frame: pd.DataFrame
+):
+    other_frame.loc[other_frame["test_id"] == 40000001, "latitude"] = float("nan")
+    figure, mapped = plotting.map_figure(
+        map_frame, "vs30", STATIONS, CORRELATIONS, other_frame
+    )
+    assert mapped == 9
+    assert len(figure.data[-1].lat) == 2
+
+
+def test_the_other_tests_alone_are_put_on_the_map(
+    map_frame: pd.DataFrame, other_frame: pd.DataFrame, no_others: pd.DataFrame
+):
+    figure, mapped = plotting.map_figure(
+        map_frame.iloc[:0], "vs30", STATIONS, CORRELATIONS, other_frame
+    )
+    assert mapped == 5
+    assert NO_MATCH not in _notes(figure)
+    assert figure.layout.map.center.lat == pytest.approx(other_frame["latitude"].mean())
+    assert figure.layout.map.center.lon == pytest.approx(
+        other_frame["longitude"].mean()
+    )
+    figure, mapped = plotting.map_figure(
+        map_frame.iloc[:0], "vs30", STATIONS, CORRELATIONS, no_others
+    )
+    assert mapped == 0 and _notes(figure) == [NO_MATCH]
 
 
 def test_a_sounding_is_drawn_in_three_panels(data_dir: Path):

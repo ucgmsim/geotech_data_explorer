@@ -112,6 +112,27 @@ def plotly_js(version: str):
     )
 
 
+def _with_availability(tests: pd.DataFrame, availability: str) -> pd.DataFrame:
+    """Keep the tests that the "Tests to include" choice asks for."""
+    if availability == "available":
+        return tests.loc[tests["vs30_available"]].copy()
+    if availability == "unavailable":
+        return tests.loc[~tests["vs30_available"]].copy()
+    return tests
+
+
+def _test_urls(tests: pd.DataFrame) -> list[str]:
+    """Give the address of each test: its record's page, at the test's section."""
+    return [
+        flask.url_for(
+            "records.record_page", nzgd_id=int(nzgd_id), _anchor=f"{kind}-{test_id}"
+        )
+        for nzgd_id, kind, test_id in zip(
+            tests["nzgd_id"], tests["test_kind"], tests["test_id"], strict=True
+        )
+    ]
+
+
 def _day(timestamp: str) -> str:
     """Write the day of a time such as ``2026-01-02T03:04:05Z`` as 2 January 2026."""
     day = datetime.date.fromisoformat(timestamp[:10])
@@ -152,27 +173,25 @@ def index():
         frame = queries.map_tests(
             conn, cpt_vs_correlation, spt_vs_correlation, vs30_correlation
         )
+        # The velocity profiles and dilatometer tests, which have no Vs30
+        # estimate: a frame of their own, so that the counts and the histogram
+        # of the soundings and boreholes stay as they are.
+        others = queries.other_tests(conn)
     error = None
     try:
         frame = filters.filter_tests(frame, query)
+        others = filters.filter_tests(others, query)
     except filters.QueryError as invalid:
         error = str(invalid)
         frame = frame.iloc[:0].copy()
+        others = others.iloc[:0].copy()
     matching_tests = len(frame)
     available_tests = int(frame["vs30_available"].sum())
     unavailable_tests = matching_tests - available_tests
-    if availability == "available":
-        frame = frame.loc[frame["vs30_available"]].copy()
-    elif availability == "unavailable":
-        frame = frame.loc[~frame["vs30_available"]].copy()
-    frame["test_url"] = [
-        flask.url_for(
-            "records.record_page", nzgd_id=int(nzgd_id), _anchor=f"{kind}-{test_id}"
-        )
-        for nzgd_id, kind, test_id in zip(
-            frame["nzgd_id"], frame["test_kind"], frame["test_id"], strict=True
-        )
-    ]
+    frame = _with_availability(frame, availability)
+    others = _with_availability(others, availability)
+    frame["test_url"] = _test_urls(frame)
+    others["test_url"] = _test_urls(others)
     stations = load_geonet_stations()
     visibility = flask.session.get("show_geonet_stations", "on")
     map_plot, mapped_tests = plotting.map_figure(
@@ -180,6 +199,7 @@ def index():
         colour_by,
         stations if visibility == "on" else stations.iloc[:0],
         {"cpt": cpt_vs_correlation, "borehole": spt_vs_correlation},
+        others,
     )
     histogram, histogram_missing = plotting.histogram_figure(frame, hist_by)
     build = flask.current_app.config["BUILD_INFO"]
@@ -206,7 +226,9 @@ def index():
         matching_tests=matching_tests,
         available_tests=available_tests,
         unavailable_tests=unavailable_tests,
-        unmapped_tests=len(frame) - mapped_tests,
+        velocity_profiles=int((others["test_kind"] == "velocity_profile").sum()),
+        dilatometers=int((others["test_kind"] == "dilatometer").sum()),
+        unmapped_tests=len(frame) + len(others) - mapped_tests,
         histogram_missing=histogram_missing,
         histogram_count=len(frame) - histogram_missing,
         map=map_plot.to_html(

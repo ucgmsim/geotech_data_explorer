@@ -89,6 +89,7 @@
                 <!-- Record count display -->
                 <div class="record-count">Showing {{ num_tests }} tests from {{ num_records }} NZGD records</div>
                 <p>{{ matching_tests }} tests match your query: {{ available_tests }} with a Vs30 estimate for the selected correlations; {{ unavailable_tests }} without.</p>
+                <p>Also on the map, without a Vs30 estimate: {{ velocity_profiles }} velocity profile{{ "" if velocity_profiles == 1 else "s" }} and {{ dilatometers }} dilatometer test{{ "" if dilatometers == 1 else "s" }}.</p>
 
                 <!-- Submit button to trigger a search -->
                 <button id="query-button">Update selection</button>
@@ -144,7 +145,7 @@
 
     <!-- Bottom row: Map spanning full width -->
     <div class="map-row">
-        <p>Click a marker to open the page of its record at that test. Marker size follows the absolute Vs30 log residual with Foster (2019), with a minimum visible size when the residual is unavailable. Grey markers have no value for the selected colour parameter.</p>
+        <p>Click a marker to open the page of its record at that test. Marker size follows the absolute Vs30 log residual with Foster (2019), with a minimum visible size when the residual is unavailable. Grey markers have no value for the selected colour parameter. Velocity profiles (green) and dilatometer tests (dark blue) have no Vs30 estimate; click their name in the map key to hide or show them.</p>
         {% if unmapped_tests %}<p>{{ unmapped_tests }} tests have no usable coordinates and cannot be placed on the map.</p>{% endif %}
         <section role="figure" id="map-plot-section">
             {{map | safe}}

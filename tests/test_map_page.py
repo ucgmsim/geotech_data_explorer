@@ -1,4 +1,6 @@
 import html
+import re
+import sqlite3
 from pathlib import Path
 
 import plotly
@@ -8,7 +10,7 @@ from flask.testing import FlaskClient
 from plotly_escapes import undo_plotly_escapes
 from visible_text import printed_missing_words
 
-from geotech_data_explorer import create_app, data, filters
+from geotech_data_explorer import create_app, data, filters, plotting
 
 
 def page(client: FlaskClient, **query: str):
@@ -49,6 +51,131 @@ def test_the_map_page(client: FlaskClient):
         and "/record/1002#borehole-30000001" in links
     )
     assert "hammer" not in text.lower()
+
+
+OTHER_COUNTS = "Also on the map, without a Vs30 estimate: "
+
+
+def test_the_map_page_counts_the_velocity_profiles_and_dilatometer_tests(
+    client: FlaskClient,
+):
+    text = page(client).get_data(as_text=True)
+    assert "Showing 5 tests from 4 NZGD records" in text
+    counts = OTHER_COUNTS + "3 velocity profiles and 2 dilatometer tests."
+    # Below the counts of the soundings and boreholes that match the query.
+    assert text.index("3 without.") < text.index(counts)
+    assert (
+        "Velocity profiles (green) and dilatometer tests (dark blue) have no Vs30 "
+        "estimate; click their name in the map key to hide or show them."
+    ) in text
+
+
+@pytest.mark.parametrize(
+    ("query", "status", "shown"),
+    [
+        (
+            {"query": 'type_prefix == "DMT"'},
+            200,
+            "0 velocity profiles and 2 dilatometer tests.",
+        ),
+        (
+            {"vs30_availability": "available"},
+            200,
+            "0 velocity profiles and 0 dilatometer tests.",
+        ),
+        (
+            {"vs30_availability": "unavailable"},
+            200,
+            "3 velocity profiles and 2 dilatometer tests.",
+        ),
+        ({"query": "vs30 >"}, 400, "0 velocity profiles and 0 dilatometer tests."),
+        (
+            {"query": "test_id in [40000001, 50000002]"},
+            200,
+            "1 velocity profile and 1 dilatometer test.",
+        ),
+    ],
+)
+def test_the_filter_and_the_availability_choose_the_other_tests_too(
+    client: FlaskClient, query: dict, status: int, shown: str
+):
+    response = page(client, **query)
+    assert response.status_code == status
+    assert OTHER_COUNTS + shown in response.get_data(as_text=True)
+
+
+def test_the_dilatometer_tests_alone_are_on_the_map(client: FlaskClient):
+    text = page(client, query='type_prefix == "DMT"').get_data(as_text=True)
+    assert "Showing 0 tests from 0 NZGD records" in text
+    assert "No tests match" not in text
+    links = undo_plotly_escapes(text)
+    assert "/record/1007#dilatometer-50000001" in links
+    assert "#velocity_profile-" not in links and "#cpt-" not in links
+
+
+def test_a_click_on_a_velocity_profile_or_a_dilatometer_test_opens_its_section(
+    client: FlaskClient,
+):
+    links = undo_plotly_escapes(page(client).get_data(as_text=True))
+    assert "/record/1007#dilatometer-50000001" in links
+    assert "/record/1001#velocity_profile-40000001" in links
+    record = client.get("/record/1007").get_data(as_text=True)
+    assert 'id="dilatometer-50000001"' in record
+
+
+def _delete_the_other_tests(data_dir: Path) -> None:
+    with sqlite3.connect(data_dir / "curated.db") as writable:
+        for table in (
+            "velocity_reading",
+            "velocity_profile",
+            "dilatometer_reading",
+            "dilatometer",
+        ):
+            writable.execute(f"DELETE FROM {table}")
+
+
+# The id that Plotly makes up for each figure of a page.
+FIGURE_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def _histogram_and_counts(text: str) -> str:
+    """Give the counts and the histogram of the map page.
+
+    The line of the other tests is taken out, and so are Plotly's ids.
+    """
+    part = text[
+        text.index('<div class="record-count">') : text.index(
+            '<div class="geonet-upload-section">'
+        )
+    ]
+    part = re.sub(f"<p>{OTHER_COUNTS}[^<]*</p>", "", part)
+    return FIGURE_ID.sub("id", part)
+
+
+@pytest.mark.parametrize("field", list(plotting.LABELS))
+def test_the_other_tests_leave_the_histogram_and_the_counts_as_they_are(
+    client: FlaskClient, data_dir: Path, field: str
+):
+    with_others = page(client, colour_by=field, hist_by=field).get_data(as_text=True)
+    _delete_the_other_tests(data_dir)
+    without = page(client, colour_by=field, hist_by=field).get_data(as_text=True)
+    assert OTHER_COUNTS + "3 velocity profiles and 2 dilatometer tests." in with_others
+    assert OTHER_COUNTS + "0 velocity profiles and 0 dilatometer tests." in without
+    assert "Histogram includes" in _histogram_and_counts(with_others)
+    assert _histogram_and_counts(with_others) == _histogram_and_counts(without)
+
+
+def test_the_tests_without_coordinates_are_counted_of_every_kind(
+    client: FlaskClient, data_dir: Path
+):
+    with sqlite3.connect(data_dir / "curated.db") as writable:
+        writable.execute(
+            "UPDATE record SET latitude = NULL, longitude = NULL "
+            "WHERE record_id = 10000001"
+        )
+    text = page(client).get_data(as_text=True)
+    # The two soundings of record 1001 and its velocity profile.
+    assert "3 tests have no usable coordinates and cannot be placed on the map." in text
 
 
 @pytest.mark.parametrize(

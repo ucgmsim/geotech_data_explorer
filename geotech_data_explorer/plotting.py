@@ -29,6 +29,23 @@ COLOUR_VARIABLES = [
 ]
 LABELS = dict(COLOUR_VARIABLES)
 
+# The velocity profiles and the dilatometer tests have no Vs30 estimate. The
+# map draws each kind as a layer of its own, never coloured by the chosen
+# value, after the soundings and boreholes and in this order: for each kind,
+# the name of its layer in the map key, and the colour and the size of its
+# markers. Where both kinds lie at one position, the smaller marker of a
+# profile lies on the larger one of a dilatometer test, and both stay in sight.
+OTHER_LAYERS = [
+    ("dilatometer", "Dilatometer tests", "#0b4f9e", 13),
+    ("velocity_profile", "Velocity profiles", "#008f6b", 8),
+]
+# What the hover text calls a test of these layers, by its type_prefix.
+OTHER_TEST_NAMES = {
+    "VS": "S-wave velocity profile",
+    "VP": "P-wave velocity profile",
+    "DMT": "Dilatometer test",
+}
+
 # Where the plot of the SPT tests draws a refused test.
 REFUSED_N = 50
 
@@ -57,23 +74,75 @@ def _formatted(series: pd.Series, missing: str = "Unavailable") -> pd.Series:
     )
 
 
+def _with_coordinates(tests: pd.DataFrame) -> pd.DataFrame:
+    """Keep the tests whose latitude and longitude can be placed on the map."""
+    return tests.loc[
+        _numeric(tests["latitude"]).between(-90, 90)
+        & _numeric(tests["longitude"]).between(-180, 180)
+    ].copy()
+
+
+def _other_layer(
+    tests: pd.DataFrame, name: str, colour: str, size: int
+) -> go.Scattermap:
+    """Draw the tests of one kind of ``OTHER_LAYERS`` as one layer of the map.
+
+    The hover text gives the record, what the test is, its file, its maximum
+    depth and its number of readings.
+    """
+    custom_data = pd.DataFrame(
+        {
+            "test_url": tests["test_url"],
+            "test": [
+                f"{OTHER_TEST_NAMES[prefix]} {test_id}"
+                for prefix, test_id in zip(
+                    tests["type_prefix"], tests["test_id"], strict=True
+                )
+            ],
+            "source": tests["source_file"].fillna("").map(escape),
+            "depth": _formatted(tests["max_depth_m"]),
+            "readings": tests["reading_count"].astype(str),
+        }
+    )
+    return go.Scattermap(
+        lat=tests["latitude"],
+        lon=tests["longitude"],
+        mode="markers",
+        marker={"color": colour, "size": size},
+        name=name,
+        showlegend=True,
+        hovertext=tests["record_name"].map(escape),
+        customdata=custom_data.to_numpy(),
+        hovertemplate=(
+            "<b>%{hovertext}</b><br>%{customdata[1]}<br>%{customdata[2]}"
+            "<br>Maximum depth: %{customdata[3]} m"
+            "<br>Readings: %{customdata[4]}<extra></extra>"
+        ),
+    )
+
+
 def map_figure(
     tests: pd.DataFrame,
     colour_by: str,
     stations: pd.DataFrame,
     correlations: dict[str, str],
+    others: pd.DataFrame,
 ) -> tuple[go.Figure, int]:
     """Plot all tests with coordinates, giving missing colours a neutral trace.
 
-    ``tests`` is a frame of ``queries.map_tests`` with a column ``test_url``,
-    the link that a click on the test's marker opens. ``correlations`` gives
-    the correlation chosen for each kind of test, ``"cpt"`` and
-    ``"borehole"``; the hover text names it beside the Vs30 method.
+    ``tests`` is a frame of ``queries.map_tests`` and ``others`` a frame of
+    ``queries.other_tests``, each with a column ``test_url``, the link that a
+    click on the test's marker opens. The soundings and boreholes of ``tests``
+    are coloured by ``colour_by``; the velocity profiles and dilatometer tests
+    of ``others`` are drawn as the layers of ``OTHER_LAYERS``, and a kind
+    without a test gets no layer. ``correlations`` gives the correlation
+    chosen for each kind of test, ``"cpt"`` and ``"borehole"``; the hover text
+    names it beside the Vs30 method.
+
+    Returns the figure and the number of tests of both frames on the map.
     """
-    frame = tests.loc[
-        _numeric(tests["latitude"]).between(-90, 90)
-        & _numeric(tests["longitude"]).between(-180, 180)
-    ].copy()
+    frame = _with_coordinates(tests)
+    other_frame = _with_coordinates(others)
     frame["_marker_size"] = _numeric(frame["vs30_log_residual"]).abs().fillna(0)
     # Share the scale across colour traces. In particular, the unavailable
     # trace must not independently scale its small markers up to size_max.
@@ -177,6 +246,11 @@ def map_figure(
             ),
         )
 
+    for kind, name, colour, size in OTHER_LAYERS:
+        layer = other_frame.loc[other_frame["test_kind"] == kind]
+        if not layer.empty:
+            figure.add_trace(_other_layer(layer, name, colour, size))
+
     if not stations.empty:
         figure.add_trace(
             go.Scattermap(
@@ -190,12 +264,15 @@ def map_figure(
             )
         )
 
+    # The map is centred on the soundings and boreholes, or on the other
+    # tests where there is none.
+    placed = frame if not frame.empty else other_frame
     centre = (
         {
-            "lat": float(frame["latitude"].mean()),
-            "lon": float(frame["longitude"].mean()),
+            "lat": float(placed["latitude"].mean()),
+            "lon": float(placed["longitude"].mean()),
         }
-        if not frame.empty
+        if not placed.empty
         else {"lat": -41.0, "lon": 173.0}
     )
     figure.update_layout(
@@ -204,7 +281,7 @@ def map_figure(
         legend={"title": "Map key", "itemsizing": "constant", "x": 0.01, "y": 0.99},
         uirevision="nzgd-map",
     )
-    if frame.empty:
+    if placed.empty:
         figure.add_annotation(
             text="No tests match this selection with available coordinates.",
             x=0.5,
@@ -214,7 +291,7 @@ def map_figure(
             showarrow=False,
             bgcolor="white",
         )
-    return figure, len(frame)
+    return figure, len(frame) + len(other_frame)
 
 
 def histogram_figure(tests: pd.DataFrame, field: str) -> tuple[go.Figure, int]:
