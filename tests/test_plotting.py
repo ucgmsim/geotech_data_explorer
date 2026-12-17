@@ -448,6 +448,67 @@ def test_the_words_of_a_refusal_are_escaped_in_the_hover_text():
     assert "<b>" not in figure.data[0].hovertext[0]
 
 
+def _intervals(*rows: tuple[float, float, float]) -> pd.DataFrame:
+    """Readings over intervals: the top, the bottom and the velocity of each."""
+    return pd.DataFrame(
+        {
+            "top_depth_m": [top for top, _, _ in rows],
+            "bottom_depth_m": [bottom for _, bottom, _ in rows],
+            "depth_m": [None] * len(rows),
+            "velocity_m_per_s": [velocity for _, _, velocity in rows],
+            "lower_bound_m_per_s": [None] * len(rows),
+            "upper_bound_m_per_s": [None] * len(rows),
+        }
+    ).astype(float)
+
+
+def _steps(readings: pd.DataFrame) -> tuple[list, list]:
+    """The velocities and the depths of the line, None where it breaks."""
+    (line,) = plotting.velocity_figure(readings, "S").data
+    return (
+        [None if pd.isna(x) else x for x in line.x],
+        [None if pd.isna(y) else y for y in line.y],
+    )
+
+
+@pytest.mark.parametrize(
+    ("rows", "steps"),
+    [
+        # Listed upwards: drawn from the top down, without a break.
+        (
+            [(10.0, 15.0, 260.0), (5.0, 10.0, 200.0), (0.0, 5.0, 150.0)],
+            (
+                [150.0, 150.0, 200.0, 200.0, 260.0, 260.0],
+                [0.0, 5.0, 5.0, 10.0, 10.0, 15.0],
+            ),
+        ),
+        # Within 0.001 m of the bottom above: joined.
+        (
+            [(0.0, 5.0, 150.0), (5.0009, 10.0, 200.0)],
+            ([150.0, 150.0, 200.0, 200.0], [0.0, 5.0, 5.0009, 10.0]),
+        ),
+        # Just over 0.001 m below it: broken.
+        (
+            [(0.0, 5.0, 150.0), (5.0011, 10.0, 200.0)],
+            ([150.0, 150.0, None, 200.0, 200.0], [0.0, 5.0, None, 5.0011, 10.0]),
+        ),
+        # Overlapping: broken.
+        (
+            [(0.0, 5.0, 150.0), (4.0, 10.0, 200.0)],
+            ([150.0, 150.0, None, 200.0, 200.0], [0.0, 5.0, None, 4.0, 10.0]),
+        ),
+        # One interval alone.
+        ([(2.0, 6.0, 180.0)], ([180.0, 180.0], [2.0, 6.0])),
+    ],
+    ids=["upwards", "touching", "a gap", "overlapping", "alone"],
+)
+def test_the_steps_of_intervals(rows: list, steps: tuple[list, list]):
+    readings = _intervals(*rows)
+    assert _steps(readings) == steps
+    # The readings themselves keep their order.
+    assert readings["top_depth_m"].tolist() == [top for top, _, _ in rows]
+
+
 def test_an_interval_profile_is_drawn_as_steps_with_a_break(data_dir: Path):
     with data.open_data(data_dir) as conn:
         figure = plotting.velocity_figure(
@@ -469,15 +530,25 @@ def test_an_interval_profile_is_drawn_as_steps_with_a_break(data_dir: Path):
     assert figure.layout.yaxis.autorange == "reversed"
 
 
+def _bars(bounds: go.Scatter) -> list[tuple[float, float]]:
+    """The left and the right end of each bar of the trace of the bounds."""
+    assert bounds.error_x.symmetric
+    return [
+        (x - half, x + half)
+        for x, half in zip(bounds.x, bounds.error_x.array, strict=True)
+    ]
+
+
 def test_a_point_profile_shows_the_bounds_its_file_gives(data_dir: Path):
     with data.open_data(data_dir) as conn:
         readings = queries.velocity_readings(conn, 40000002)
     line, bounds = plotting.velocity_figure(readings, "S").data
     assert list(line.x) == [120, 140, 160] and list(line.y) == [1, 2, 3]
     assert bounds.name == "Bounds given by the file"
-    assert list(bounds.x) == [120, 160] and list(bounds.y) == [1, 3]
-    assert list(bounds.error_x.array) == [15, 15]
-    assert list(bounds.error_x.arrayminus) == [10, 10]
+    # Each bar goes from the lower to the upper bound, and only there.
+    assert list(bounds.y) == [1, 3]
+    assert _bars(bounds) == [(110, 135), (150, 175)]
+    assert bounds.customdata.tolist() == [[110, 135], [150, 175]]
 
 
 def test_a_dilatometer_test_is_drawn_in_two_panels(data_dir: Path):
@@ -523,19 +594,34 @@ def test_the_hover_text_gives_the_value_its_unit_and_the_depth(data_dir: Path):
     assert p0.hovertemplate == "p0 = %{x:.1f} kPa at %{y:.2f} m<extra></extra>"
 
 
-def test_a_bound_on_the_wrong_side_gives_no_negative_error_bar():
+@pytest.mark.parametrize(
+    ("lower", "upper", "bar"),
+    [
+        # Both bounds above the value: the bar does not reach the value.
+        (130.0, 150.0, (130.0, 150.0)),
+        # Both below.
+        (90.0, 100.0, (90.0, 100.0)),
+        # The bounds the wrong way round.
+        (130.0, 100.0, (100.0, 130.0)),
+    ],
+)
+def test_a_bar_of_bounds_on_one_side_of_the_value_lies_between_them(
+    lower: float, upper: float, bar: tuple[float, float]
+):
     readings = pd.DataFrame(
         {
             "top_depth_m": [None],
             "bottom_depth_m": [None],
             "depth_m": [1.0],
             "velocity_m_per_s": [120.0],
-            "lower_bound_m_per_s": [130.0],
-            "upper_bound_m_per_s": [100.0],
+            "lower_bound_m_per_s": [lower],
+            "upper_bound_m_per_s": [upper],
         }
     ).astype(float)
     _, bounds = plotting.velocity_figure(readings, "S").data
-    assert list(bounds.error_x.array) == [0] and list(bounds.error_x.arrayminus) == [0]
+    assert _bars(bounds) == [bar]
+    # The hover text gives the bounds as the file gives them.
+    assert bounds.customdata.tolist() == [[lower, upper]]
 
 
 def test_the_bounds_of_an_interval_are_drawn_at_its_middle():

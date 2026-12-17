@@ -49,8 +49,9 @@ OTHER_TEST_NAMES = {
 # Where the plot of the SPT tests draws a refused test.
 REFUSED_N = 50
 
-# Two intervals of a velocity profile further apart than this (in metres) are
-# not joined by the line.
+# The intervals of a velocity profile are drawn in the order of their tops. The
+# line breaks where an interval does not begin within this distance (in
+# metres) of the bottom of the one above it: at a gap, and at an overlap too.
 INTERVAL_GAP_M = 0.001
 
 # The colours of the traces that share one panel of the record page: the first
@@ -446,22 +447,22 @@ def velocity_figure(readings: pd.DataFrame, wave_type: str) -> go.Figure:
     ``readings`` is a frame of ``queries.velocity_readings``; ``wave_type`` is
     ``"S"`` or ``"P"``. The readings of a profile are all of one kind. Readings
     over an interval are drawn as steps, each velocity holding from the top of
-    its interval to the bottom; the line breaks where one interval does not
-    begin where the one before it ended. Readings at one depth each are joined
-    by straight lines. Where a reading has both a lower and an upper bound,
-    a second trace marks it with a bar from the one to the other, at its depth
-    or at the middle of its interval. A profile without readings has the note
-    "Not given".
+    its interval to the bottom, in the order of their tops; the line breaks
+    where one interval does not begin where the one above it ended. Readings
+    at one depth each are joined by straight lines. Where a reading has both a
+    lower and an upper bound, a second trace marks it with a bar from the one
+    to the other, at its depth or at the middle of its interval. A profile
+    without readings has the note "Not given".
     """
     top = _numeric(readings["top_depth_m"])
     bottom = _numeric(readings["bottom_depth_m"])
     velocity = _numeric(readings["velocity_m_per_s"])
     over_interval = top.notna() & bottom.notna()
     if over_interval.any():
+        # Sorted for the drawing only; the readings keep the file's order.
+        drawn = top[over_interval].sort_values(kind="stable").index
         x, y = [], []
-        for start, end, value in zip(
-            top[over_interval], bottom[over_interval], velocity[over_interval]
-        ):
+        for start, end, value in zip(top[drawn], bottom[drawn], velocity[drawn]):
             # A missing point breaks the line between two intervals apart.
             if y and abs(start - y[-1]) > INTERVAL_GAP_M:
                 x.append(None)
@@ -492,26 +493,28 @@ def velocity_figure(readings: pd.DataFrame, wave_type: str) -> go.Figure:
     bounded = lower.notna() & upper.notna()
     if bounded.any():
         depth = _numeric(readings["depth_m"]).fillna((top + bottom) / 2)
-        value = velocity[bounded]
+        # The bar goes from the one bound to the other, and only there: it
+        # stands at their middle, half their distance on each side. Where both
+        # bounds lie on one side of the velocity, it does not reach it.
+        middle = (lower[bounded] + upper[bounded]) / 2
+        half = (upper[bounded] - lower[bounded]).abs() / 2
         figure.add_trace(
             go.Scatter(
-                x=value,
+                x=middle,
                 y=depth[bounded],
                 mode="markers",
                 name="Bounds given by the file",
-                # A thin upright tick, which leaves the marker of the
-                # velocity beneath it in sight.
+                # A thin upright tick at the middle of the bounds, which
+                # leaves the marker of a velocity beneath it in sight.
                 marker={
                     "symbol": "line-ns-open",
                     "size": 12,
                     "line": {"color": SERIES_COLOURS[1], "width": 2},
                 },
-                # A bound on the wrong side of the value gets no bar.
                 error_x={
                     "type": "data",
-                    "symmetric": False,
-                    "array": (upper[bounded] - value).clip(lower=0),
-                    "arrayminus": (value - lower[bounded]).clip(lower=0),
+                    "symmetric": True,
+                    "array": half,
                     "color": SERIES_COLOURS[1],
                 },
                 customdata=np.column_stack([lower[bounded], upper[bounded]]),
