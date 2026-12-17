@@ -48,13 +48,41 @@ _PLACE_JOIN = """
 """
 
 # The view record_model_values adds up the whole of record_model_value. That
-# suits the map, which reads every record; record() reads its one record's rows.
+# suits the soundings and boreholes of the map, which are many; record() reads
+# its one record's rows.
 _CONTEXT_JOINS = (
     _PLACE_JOIN
     + """
     LEFT JOIN context.record_model_values m ON m.record_id = r.record_id
 """
 )
+
+
+def _context_joins_of(table: str) -> str:
+    """Give the joins of the place names and the model values of a record, for
+    the records of ``table`` alone.
+
+    The velocity profiles and the dilatometer tests are on few records, so
+    the values of the models are added up for these records only, in the
+    same columns as the view record_model_values gives.
+    """
+    columns = ",\n".join(
+        f"max(CASE WHEN model = '{model}' THEN value END) AS {model}"
+        for model in _MODELS
+    )
+    return (
+        _PLACE_JOIN
+        + f"""
+    LEFT JOIN (
+        SELECT record_id,
+            {columns}
+        FROM context.record_model_value
+        WHERE record_id IN (SELECT record_id FROM {table})
+        GROUP BY record_id
+    ) m ON m.record_id = r.record_id
+"""
+    )
+
 
 _CPT_SQL = f"""
 SELECT {_RECORD_COLUMNS},
@@ -107,7 +135,8 @@ _RECORD_NAME_SQL = """
 
 # The count of readings and the least and greatest depth of each velocity
 # profile and each dilatometer test, as one piece of SQL for the map and the
-# record page. A reading at a point has its depth in both the top and the bottom.
+# record page. A reading of one depth has no top and no bottom; the SQL takes
+# its depth for both.
 _VELOCITY_SUMMARY_SQL = """
     SELECT velocity_profile_id,
            min(coalesce(top_depth_m, depth_m)) AS min_depth_m,
@@ -142,7 +171,7 @@ FROM velocity_profile v
 LEFT JOIN ({_VELOCITY_SUMMARY_SQL}) s
     ON s.velocity_profile_id = v.velocity_profile_id
 JOIN record r ON r.record_id = v.record_id
-{_CONTEXT_JOINS}
+{_context_joins_of("velocity_profile")}
 WHERE r.source = 'nzgd'
 """
 
@@ -160,7 +189,7 @@ FROM dilatometer d
 LEFT JOIN ({_DILATOMETER_SUMMARY_SQL}) s
     ON s.dilatometer_id = d.dilatometer_id
 JOIN record r ON r.record_id = d.record_id
-{_CONTEXT_JOINS}
+{_context_joins_of("dilatometer")}
 WHERE r.source = 'nzgd'
 """
 

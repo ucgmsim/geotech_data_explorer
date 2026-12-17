@@ -280,6 +280,46 @@ def test_the_other_tests_have_the_columns_and_types_of_the_map(
     assert others.dtypes.to_dict() == tests.dtypes.to_dict()
 
 
+def test_the_other_tests_search_the_model_values_of_their_own_records(
+    conn: sqlite3.Connection,
+):
+    # The view record_model_values adds up the values of every record. The
+    # other tests are few: their query looks up the values of their records.
+    statements = []
+    conn.set_trace_callback(statements.append)
+    try:
+        queries.other_tests(conn)
+    finally:
+        conn.set_trace_callback(None)
+    plan = [
+        step
+        for sql in statements
+        for *_, step in conn.execute("EXPLAIN QUERY PLAN " + sql)
+    ]
+    looked_up = [step for step in plan if "record_model_value" in step]
+    assert looked_up
+    assert [step for step in looked_up if step.startswith("SCAN")] == []
+
+
+def test_the_other_tests_have_the_model_values_of_their_records(
+    conn: sqlite3.Connection, others: pd.DataFrame
+):
+    models = [
+        "foster_2019_vs30",
+        "foster_2019_vs30_stddev",
+        "westerhoff_2018_gwl",
+        "nlm_2025_gwl",
+        "nlm_2025_gwl_stddev",
+    ]
+    tests = queries.map_tests(conn, *DEFAULTS).set_index("test_id")
+    found = others.set_index("test_id")
+    # Record 1001 holds the sounding 20000001 and the profile 40000001.
+    assert found.loc[40000001, models].tolist() == tests.loc[20000001, models].tolist()
+    assert found.loc[40000001, models].notna().all()
+    # Record 1007 has no value of any model.
+    assert found.loc[50000001, models].isna().all()
+
+
 def test_every_velocity_profile_and_dilatometer_test_is_given(others: pd.DataFrame):
     assert list(others["test_id"]) == [40000001, 40000002, 40000003, 50000001, 50000002]
     assert list(others["type_prefix"]) == ["VS", "VS", "VP", "DMT", "DMT"]
