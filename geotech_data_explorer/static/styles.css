@@ -312,14 +312,14 @@ form {
     padding: 1rem;
 }
 
-.report-section {
+.sounding {
     margin-top: 2rem;
     padding-top: 1rem;
     border-top: 2px solid #dee2e6;
     scroll-margin-top: 1rem;
 }
 
-.report-navigation {
+.sounding-links {
     display: flex;
     flex-wrap: wrap;
     gap: 1rem;
@@ -330,7 +330,7 @@ form {
     max-width: 100%;
 }
 
-.report-section code {
+.sounding code {
     overflow-wrap: anywhere;
 }
 

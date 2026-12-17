@@ -4,7 +4,7 @@ import flask
 import numpy as np
 import pandas as pd
 
-from . import data, queries
+from . import data, plotting, queries
 
 bp = flask.Blueprint("records", __name__)
 
@@ -29,11 +29,33 @@ def record_page(nzgd_id: int):
     """
     with data.open_data() as conn:
         record = queries.record(conn, nzgd_id)
-    if record is None:
-        flask.abort(404)
-    if record["merged_into_nzgd_id"] is not None:
-        return flask.redirect(
-            flask.url_for("records.record_page", nzgd_id=record["merged_into_nzgd_id"]),
-            code=301,
+        if record is None:
+            flask.abort(404)
+        if record["merged_into_nzgd_id"] is not None:
+            return flask.redirect(
+                flask.url_for(
+                    "records.record_page", nzgd_id=record["merged_into_nzgd_id"]
+                ),
+                code=301,
+            )
+        soundings = queries.soundings(conn, record["record_id"])
+        # Empty where either depth is missing.
+        westerhoff = record["westerhoff_2018_gwl"]
+        soundings["gwl_residual"] = soundings["measured_gwl_m"] - (
+            np.nan if westerhoff is None else westerhoff
         )
-    return flask.render_template("views/record.html", record=record)
+        plots = {
+            cpt_id: plotting.cpt_figure(queries.cpt_readings(conn, cpt_id)).to_html(
+                full_html=False,
+                include_plotlyjs=False,
+                div_id=f"cpt-{cpt_id}-plot",
+                config={"responsive": True},
+            )
+            for cpt_id in map(int, soundings["cpt_id"])
+        }
+    return flask.render_template(
+        "views/record.html",
+        record=record,
+        soundings=soundings.to_dict("records"),
+        plots=plots,
+    )

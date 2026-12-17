@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 
 COLOUR_VARIABLES = [
     ("vs30", "Estimated Vs30 (m/s)"),
@@ -205,3 +206,53 @@ def histogram_figure(tests: pd.DataFrame, field: str) -> tuple[go.Figure, int]:
         figure = px.histogram(x=available, labels={"x": LABELS[field], "y": "Tests"})
         figure.update_layout(yaxis_title="Tests")
     return figure, len(tests) - len(available)
+
+
+CPT_CHANNELS = [
+    ("qc_mpa", "Cone resistance, qc (MPa)"),
+    ("fs_mpa", "Sleeve friction, fs (MPa)"),
+    ("u2_mpa", "Pore pressure, u2 (MPa)"),
+]
+
+
+def cpt_figure(readings: pd.DataFrame) -> go.Figure:
+    """Plot a sounding's trace: three panels side by side, depth downwards.
+
+    ``readings`` is a frame of ``queries.cpt_readings``. A channel with no
+    value at all gives an empty panel with the note "Not measured".
+    """
+    figure = make_subplots(
+        rows=1,
+        cols=len(CPT_CHANNELS),
+        shared_yaxes=True,
+        subplot_titles=[title for _, title in CPT_CHANNELS],
+        horizontal_spacing=0.03,
+    )
+    depth = readings["depth_m"]
+    for column, (name, title) in enumerate(CPT_CHANNELS, start=1):
+        values = _numeric(readings[name])
+        measured = values.notna()
+        figure.add_trace(
+            go.Scatter(
+                x=values[measured],
+                y=depth[measured],
+                mode="lines",
+                name=title,
+                showlegend=False,
+                hovertemplate="%{x:.3f} MPa at %{y:.2f} m<extra></extra>",
+            ),
+            row=1,
+            col=column,
+        )
+        if not measured.any():
+            figure.add_annotation(
+                text="Not measured",
+                xref=f"x{column} domain",
+                yref="y domain",
+                x=0.5,
+                y=0.5,
+                showarrow=False,
+            )
+    figure.update_yaxes(autorange="reversed", row=1, col=1, title_text="Depth (m)")
+    figure.update_layout(margin={"l": 60, "r": 10, "t": 40, "b": 30}, height=500)
+    return figure

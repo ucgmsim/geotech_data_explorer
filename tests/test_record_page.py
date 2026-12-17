@@ -90,3 +90,29 @@ def test_a_record_of_another_kind_has_a_page(client: FlaskClient):
 )
 def test_the_number_filter(value: object, precision: int, shown: str):
     assert records.format_number(value, precision) == shown
+
+
+def test_each_sounding_has_a_section(client: FlaskClient):
+    text = client.get("/record/1001").get_data(as_text=True)
+    for shown in (
+        'id="cpt-20000001"',
+        'id="cpt-20000002"',
+        "CPT_1001_a.xlsx",
+        "1.70",
+        "measured",
+        "target depth",
+        'id="cpt-20000001-plot"',
+        'href="#cpt-20000002"',
+    ):
+        assert shown in text, shown
+    assert "No soundings or boreholes are stored for this record." not in text
+
+
+def test_a_sounding_without_pore_pressure_is_drawn(client: FlaskClient):
+    text = client.get("/record/1001").get_data(as_text=True)
+    assert 'id="cpt-20000002-plot"' in text and "Not measured" in text
+
+
+def test_text_that_is_never_shown_is_not_on_the_page(client: FlaskClient):
+    text = client.get("/record/1001").get_data(as_text=True)
+    assert "Example Street" not in text

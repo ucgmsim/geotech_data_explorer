@@ -1,0 +1,15 @@
+<section class="sounding" id="cpt-{{ sounding.cpt_id }}">
+    <h2>Sounding {{ sounding.cpt_id }}</h2>
+    <p>File: <code>{{ sounding.source_file }}</code></p>
+    <div class="table-scroll">
+    <table>
+        <tr><th>Trace taken from</th><td>{{ sounding.trace_origin }}</td><th>Readings</th><td>{{ sounding.reading_count }}</td></tr>
+        <tr><th>Minimum depth (m)</th><td>{{ sounding.min_depth_m | number }}</td><th>Maximum depth (m)</th><td>{{ sounding.max_depth_m | number }}</td></tr>
+        <tr><th>Measured groundwater depth (m)</th><td>{{ sounding.measured_gwl_m | number }}{% if sounding.measured_gwl_kind %} ({{ sounding.measured_gwl_kind }}){% endif %}</td><th>Assumed groundwater depth (m)</th><td>{{ sounding.assumed_gwl_m | number }}{% if sounding.assumed_gwl_kind %} ({{ sounding.assumed_gwl_kind }}){% endif %}</td></tr>
+        <tr><th>Measured groundwater depth minus Westerhoff (2018) (m)</th><td>{{ sounding.gwl_residual | number }}</td><th>Collapse depth (m)</th><td>{{ sounding.collapse_depth_m | number }}</td></tr>
+        <tr><th>Pre-drill depth (m)</th><td>{{ sounding.predrill_depth_m | number }}</td><th>Cone area ratio</th><td>{{ sounding.cone_area_ratio | number }}</td></tr>
+        <tr><th>Termination</th><td colspan="3">{{ sounding.termination_class or 'Not available' }}</td></tr>
+    </table>
+    </div>
+    {{ plots[sounding.cpt_id] | safe }}
+</section>

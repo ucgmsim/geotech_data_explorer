@@ -148,3 +148,22 @@ def test_the_place_names(conn: sqlite3.Connection):
     names = queries.place_names(conn)
     assert names["region"] == ["Canterbury", "North Auckland", "Wellington"]
     assert names["suburb"] == ["Central City", "Te Aro"]
+
+
+def test_the_soundings_of_a_record(conn: sqlite3.Connection):
+    found = queries.soundings(conn, 10000001)
+    assert found["cpt_id"].tolist() == [20000001, 20000002]
+    assert found.loc[
+        0, ["measured_gwl_m", "measured_gwl_kind", "termination_class"]
+    ].tolist() == [1.7, "measured", "target depth"]
+    assert not {"source_sheet", "source_location", "termination_as_written"} & set(
+        found.columns
+    )
+    assert queries.soundings(conn, 10000002).empty
+
+
+def test_the_readings_of_a_sounding(conn: sqlite3.Connection):
+    found = queries.cpt_readings(conn, 20000001)
+    assert found.columns.tolist() == ["depth_m", "qc_mpa", "fs_mpa", "u2_mpa"]
+    assert found["depth_m"].tolist() == [0.02, 7.5, 15.0]
+    assert queries.cpt_readings(conn, 20000002)["u2_mpa"].isna().all()

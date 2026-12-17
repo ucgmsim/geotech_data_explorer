@@ -260,6 +260,79 @@ def record(conn: sqlite3.Connection, nzgd_id: int) -> dict | None:
     return found
 
 
+def soundings(conn: sqlite3.Connection, record_id: int) -> pd.DataFrame:
+    """Give the soundings of a record, in the order of ``cpt_id``.
+
+    Parameters
+    ----------
+    conn : sqlite3.Connection
+        A connection from ``data.open_data``.
+    record_id : int
+        The ``record_id`` of the record, as ``record`` gives it.
+
+    Returns
+    -------
+    pd.DataFrame
+        One row for each sounding; empty if the record has none.
+    """
+    found = pd.read_sql_query(
+        """
+        SELECT cpt_id, source_file, trace_origin, min_depth_m, max_depth_m,
+            reading_count, measured_gwl_m, measured_gwl_kind, assumed_gwl_m,
+            assumed_gwl_kind, collapse_depth_m, predrill_depth_m,
+            cone_area_ratio, termination_class
+        FROM cpt
+        WHERE record_id = ?
+        ORDER BY cpt_id
+        """,
+        conn,
+        params=(record_id,),
+    )
+    # A column with no value at all comes back as plain objects full of None.
+    for name in (
+        "min_depth_m",
+        "max_depth_m",
+        "measured_gwl_m",
+        "assumed_gwl_m",
+        "collapse_depth_m",
+        "predrill_depth_m",
+        "cone_area_ratio",
+    ):
+        found[name] = pd.to_numeric(found[name], errors="coerce")
+    return found
+
+
+def cpt_readings(conn: sqlite3.Connection, cpt_id: int) -> pd.DataFrame:
+    """Give the readings of a sounding's trace, in the order they were read.
+
+    Parameters
+    ----------
+    conn : sqlite3.Connection
+        A connection from ``data.open_data``.
+    cpt_id : int
+        The ``cpt_id`` of the sounding.
+
+    Returns
+    -------
+    pd.DataFrame
+        The columns ``depth_m``, ``qc_mpa``, ``fs_mpa`` and ``u2_mpa``; a
+        channel that was not measured is empty.
+    """
+    readings = pd.read_sql_query(
+        """
+        SELECT depth_m, qc_mpa, fs_mpa, u2_mpa
+        FROM cpt_reading
+        WHERE cpt_id = ?
+        ORDER BY reading_number
+        """,
+        conn,
+        params=(cpt_id,),
+    )
+    for name in ("qc_mpa", "fs_mpa", "u2_mpa"):
+        readings[name] = pd.to_numeric(readings[name], errors="coerce")
+    return readings
+
+
 def place_names(conn: sqlite3.Connection) -> dict[str, list[str]]:
     """Give the distinct place names of each level, sorted, without empties.
 

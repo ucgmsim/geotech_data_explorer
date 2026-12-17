@@ -62,3 +62,15 @@ def test_an_extreme_vs30_limits_only_the_colour_scale(map_frame: pd.DataFrame):
     assert "100000.00 m/s (direct)" in [row[4] for row in figure.data[1].customdata]
     histogram, missing = plotting.histogram_figure(map_frame, "vs30")
     assert sorted(histogram.data[0].x) == [200.0, 100000.0] and missing == 3
+
+
+def test_a_sounding_is_drawn_in_three_panels(data_dir: Path):
+    with data.open_data(data_dir) as conn:
+        full = plotting.cpt_figure(queries.cpt_readings(conn, 20000001))
+        no_pressure = plotting.cpt_figure(queries.cpt_readings(conn, 20000002))
+    assert [len(trace.y) for trace in full.data] == [3, 3, 3]
+    assert not full.layout.annotations or all(
+        note.text != "Not measured" for note in full.layout.annotations
+    )
+    assert [len(trace.y) for trace in no_pressure.data] == [3, 3, 0]
+    assert "Not measured" in [note.text for note in no_pressure.layout.annotations]
