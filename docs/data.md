@@ -45,7 +45,8 @@ test, taken from records of NZGD.
 
 The map also shows each velocity profile and each dilatometer test of a record
 of NZGD, in two layers of their own: velocity profiles in green, dilatometer
-tests in dark blue. They have no Vs30 estimate. The page counts them on a line
+tests in dark blue, each marker in a white ring that sets it apart from the
+soundings and boreholes. They have no Vs30 estimate. The page counts them on a line
 of their own, and the histogram leaves them out. Filters apply to them too: for
 example, `type_prefix == "DMT"` shows the dilatometer tests alone. Under "Tests
 to include", the choice "With a Vs30 estimate for the selected correlations"

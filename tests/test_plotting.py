@@ -79,7 +79,19 @@ def test_unavailable_markers_and_shared_size_scale(
 
 
 def _hover(figure: go.Figure) -> dict[str, list]:
-    return {row[1]: row for trace in figure.data for row in trace.customdata.tolist()}
+    # The white markers beneath the layers have no hover text.
+    return {
+        row[1]: row
+        for trace in figure.data
+        if trace.customdata is not None
+        for row in trace.customdata.tolist()
+    }
+
+
+def _layers(figure: go.Figure) -> tuple[go.Scattermap, go.Scattermap]:
+    """The layers of the dilatometer tests and of the velocity profiles."""
+    named = {trace.name: trace for trace in figure.data}
+    return named["Dilatometer tests"], named["Velocity profiles"]
 
 
 def test_the_hover_text_names_the_test_the_correlation_and_the_method(
@@ -180,18 +192,35 @@ def test_the_other_tests_are_two_layers_of_their_own(
     *before, stations = [trace.name for trace in alone.data]
     assert stations == "GeoNet stations"
     # After the soundings and boreholes, before the stations, and the smaller
-    # markers of the profiles on the larger ones of the dilatometer tests.
+    # markers of the profiles on the larger ones of the dilatometer tests;
+    # beneath each layer, its white markers, which have no name.
     assert [trace.name for trace in figure.data] == before + [
+        None,
         "Dilatometer tests",
+        None,
         "Velocity profiles",
         "GeoNet stations",
     ]
     assert mapped == 10
-    dilatometers, profiles = figure.data[-3:-1]
+    white_dilatometers, dilatometers, white_profiles, profiles = figure.data[-5:-1]
     assert len(dilatometers.lat) == 2 and len(profiles.lat) == 3
     assert (dilatometers.marker.color, dilatometers.marker.size) == ("#0b4f9e", 13)
     assert (profiles.marker.color, profiles.marker.size) == ("#008f6b", 8)
     assert dilatometers.showlegend and profiles.showlegend
+    # The white markers: the same points, 4 pixels larger, without an entry
+    # in the key or a hover text, in the group of their layer, so that the
+    # key hides both.
+    for white, layer in (
+        (white_dilatometers, dilatometers),
+        (white_profiles, profiles),
+    ):
+        assert list(white.lat) == list(layer.lat)
+        assert list(white.lon) == list(layer.lon)
+        assert white.marker.color == "#ffffff"
+        assert white.marker.size == layer.marker.size + 4
+        assert white.showlegend is False and white.hoverinfo == "skip"
+        assert white.legendgroup == layer.legendgroup
+    assert dilatometers.legendgroup != profiles.legendgroup
 
 
 def test_the_hover_text_of_a_velocity_profile_and_a_dilatometer_test(
@@ -223,7 +252,7 @@ def test_the_hover_text_of_a_velocity_profile_and_a_dilatometer_test(
         "2",
         "",
     ]
-    dilatometers, profiles = figure.data[-2:]
+    dilatometers, profiles = _layers(figure)
     assert list(profiles.hovertext) == ["CPT_1001", "DMT_1007", "DMT_1007"]
     assert list(dilatometers.hovertext) == ["DMT_1007", "DMT_1007"]
     for trace in (dilatometers, profiles):
@@ -294,12 +323,13 @@ def test_the_other_tests_are_never_coloured_by_the_chosen_value(
     alone, _ = plotting.map_figure(
         map_frame, colour_by, STATIONS, CORRELATIONS, no_others
     )
-    dilatometers, profiles = figure.data[-2:]
+    dilatometers, profiles = _layers(figure)
     assert (dilatometers.marker.color, profiles.marker.color) == ("#0b4f9e", "#008f6b")
     # The soundings and boreholes, their colour scale and their marker sizes
-    # are as they are without the other tests.
+    # are as they are without the other tests (two layers, each with its
+    # white markers).
     shown, shown_alone = json.loads(figure.to_json()), json.loads(alone.to_json())
-    assert shown["data"][:-2] == shown_alone["data"]
+    assert shown["data"][:-4] == shown_alone["data"]
     assert shown["layout"] == shown_alone["layout"]
 
 

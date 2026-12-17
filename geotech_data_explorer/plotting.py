@@ -35,10 +35,14 @@ LABELS = dict(COLOUR_VARIABLES)
 # the name of its layer in the map key, and the colour and the size of its
 # markers. Where both kinds lie at one position, the smaller marker of a
 # profile lies on the larger one of a dilatometer test, and both stay in sight.
+# Beneath each layer lie white markers of the same points, OUTLINE_PX larger:
+# green and grey, for example, are close for some readers who see colours
+# differently, and the white ring sets the layer apart.
 OTHER_LAYERS = [
     ("dilatometer", "Dilatometer tests", "#0b4f9e", 13),
     ("velocity_profile", "Velocity profiles", "#008f6b", 8),
 ]
+OUTLINE_PX = 4
 # What the hover text calls a test of these layers, by its type_prefix.
 OTHER_TEST_NAMES = {
     "VS": "S-wave velocity profile",
@@ -86,8 +90,26 @@ def _with_coordinates(tests: pd.DataFrame) -> pd.DataFrame:
     ].copy()
 
 
+def _outline(tests: pd.DataFrame, kind: str, size: int) -> go.Scattermap:
+    """Draw the white markers beneath a layer of ``OTHER_LAYERS``.
+
+    They have no entry in the map key and no hover text, and belong to the
+    group of their layer, so that a click on the layer's name in the key hides
+    or shows both.
+    """
+    return go.Scattermap(
+        lat=tests["latitude"],
+        lon=tests["longitude"],
+        mode="markers",
+        marker={"color": "#ffffff", "size": size + OUTLINE_PX},
+        showlegend=False,
+        hoverinfo="skip",
+        legendgroup=kind,
+    )
+
+
 def _other_layer(
-    tests: pd.DataFrame, name: str, colour: str, size: int
+    tests: pd.DataFrame, kind: str, name: str, colour: str, size: int
 ) -> go.Scattermap:
     """Draw the tests of one kind of ``OTHER_LAYERS`` as one layer of the map.
 
@@ -120,6 +142,7 @@ def _other_layer(
         marker={"color": colour, "size": size},
         name=name,
         showlegend=True,
+        legendgroup=kind,
         hovertext=tests["record_name"].map(escape),
         customdata=custom_data.to_numpy(),
         hovertemplate=(
@@ -259,7 +282,8 @@ def map_figure(
     for kind, name, colour, size in OTHER_LAYERS:
         layer = other_frame.loc[other_frame["test_kind"] == kind]
         if not layer.empty:
-            figure.add_trace(_other_layer(layer, name, colour, size))
+            figure.add_trace(_outline(layer, kind, size))
+            figure.add_trace(_other_layer(layer, kind, name, colour, size))
 
     if not stations.empty:
         figure.add_trace(
