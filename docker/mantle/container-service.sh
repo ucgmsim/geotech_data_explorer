@@ -44,6 +44,16 @@ cleanup_container() {
     esac
 }
 
+# Succeed where the docker run that systemd started (MAINPID, given to
+# ExecStartPost) has ended. Only "No such process" says so: a process of
+# another account answers "not permitted", and is not taken for gone.
+main_process_ended() {
+    local answer
+    [[ -n "${MAINPID:-}" ]] || return 1
+    answer=$(LC_ALL=C; kill -0 "$MAINPID" 2>&1) && return 1
+    [[ "$answer" == *"No such process"* ]]
+}
+
 case "${1:-}" in
     prepare)
         data_folder >/dev/null || { echo "The data folder that data/current names is missing." >&2; exit 1; }
@@ -67,11 +77,20 @@ case "${1:-}" in
     healthy)
         deadline=$((SECONDS + 120))
         while (( SECONDS < deadline )); do
+            # Asked before the container is looked at, so that a healthy
+            # answer that came in between is not lost.
+            ended=no
+            if main_process_ended; then ended=yes; fi
             state=$("${service_docker[@]}" container inspect --format '{{.State.Status}} {{.State.Health.Status}}' "$service_name" 2>/dev/null || true)
             case "$state" in
                 'running healthy') echo "NZGD application and database checks passed."; exit 0 ;;
                 'running unhealthy'|exited*|dead*) echo "NZGD container failed: $state" >&2; exit 1 ;;
             esac
+            # The container runs with --rm: once the app has ended, it is gone.
+            if [[ "$ended" == yes ]]; then
+                echo "The app stopped while it was starting; its own lines above say why." >&2
+                exit 1
+            fi
             sleep 2
         done
         echo "NZGD container did not become healthy within 120 seconds." >&2

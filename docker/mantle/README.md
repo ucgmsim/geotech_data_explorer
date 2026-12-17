@@ -542,6 +542,7 @@ journal says `NZGD application and database checks passed.` Otherwise:
 | `Rootless Docker is not ready.` | The Docker of `nzgd_map` does not answer: see below. |
 | `The data folder that data/current names is missing.` | `data/current` names no folder: see below. |
 | `NZGD container failed: STATE` | The app stopped, or failed its health check. Its own lines just above say why. Ask somebody who knows Docker if they do not make it plain. |
+| `The app stopped while it was starting; its own lines above say why.` | The app, or Docker, could not start the container: the lines just above say why (Docker's begin `docker:`). Ask somebody who knows Docker if they do not make it plain. |
 | `NZGD container did not become healthy within 120 seconds.` | The app was too slow to start. Look at its own lines above, and whether a disk is full (below) or memory is short (`free -h`). |
 | `Container name nzgd_map.service is occupied by a container without this service's label.` | Something else made a container of that name. Ask somebody who knows Docker. |
 | `NZGD_MAP_BASE is empty in /mnt/new_data/web_apps/nzgd_map/releases/RELEASE/deployment.env.` | Someone changed the release's files. Ask somebody who knows these scripts. |

@@ -82,7 +82,13 @@ elif args[:2] == ['container', 'inspect']:
         else:
             print(state['owner'])
     else:
-        print(state['health'].pop(0))
+        health = state['health'].pop(0)
+        if health is None:
+            # The container runs with --rm: once it has ended, it is gone.
+            print('Error: No such container: nzgd_map.service', file=sys.stderr)
+            result = 1
+        else:
+            print(health)
 elif args[:2] == ['container', 'rm']:
     state['owner'] = None
 elif args[0] in ['run', 'stop']:
@@ -99,7 +105,7 @@ sys.exit(result)
     sleeper.chmod(0o755)
     state_path = tmp_path / "state.json"
 
-    def invoke(action: str, **overrides):
+    def invoke(action: str, mainpid: int | None = None, **overrides):
         state = {
             "calls": [],
             "image": IMAGE_ID,
@@ -109,10 +115,13 @@ sys.exit(result)
         }
         state_path.write_text(json.dumps(state))
         environment = {
-            **os.environ,
+            **{name: value for name, value in os.environ.items() if name != "MAINPID"},
             "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"],
             "NZGD_MANTLE_TEST_STATE": str(state_path),
         }
+        # systemd gives ExecStartPost the process id of the docker run.
+        if mainpid is not None:
+            environment["MAINPID"] = str(mainpid)
         result = subprocess.run(
             ["bash", str(release / "container-service.sh"), action],
             env=environment,
@@ -222,8 +231,41 @@ def test_an_empty_base_stops_every_action(service_stub: Callable, release: Path)
 
 
 def test_health_waits_for_a_successful_application_check(service_stub: Callable):
+    # Without MAINPID, a container that is not there yet is waited for.
     result, state = service_stub(
-        "healthy", health=["", "running starting", "running healthy"]
+        "healthy", health=[None, "", "running starting", "running healthy"]
+    )
+    assert result.returncode == 0, result.stderr
+    assert state["health"] == []
+
+
+def ended_process() -> int:
+    """The id of a process that the test started, and that has ended."""
+    process = subprocess.Popen(["true"])
+    process.wait()
+    return process.pid
+
+
+def test_an_app_that_stopped_while_starting_fails_at_once(service_stub: Callable):
+    # The docker run that systemd started has ended, and its container is gone.
+    result, state = service_stub(
+        "healthy", mainpid=ended_process(), health=[None, "running healthy"]
+    )
+    assert result.returncode != 0
+    assert result.stderr == (
+        "The app stopped while it was starting; its own lines above say why.\n"
+    )
+    assert state["health"] == ["running healthy"]
+
+
+@pytest.mark.parametrize("whose", ["its own", "another account's"])
+def test_a_docker_run_that_runs_is_waited_for(service_stub: Callable, whose: str):
+    # Process 1 is root's: kill -0 answers "not permitted", which is not "gone".
+    mainpid = os.getpid() if whose == "its own" else 1
+    result, state = service_stub(
+        "healthy",
+        mainpid=mainpid,
+        health=[None, "running starting", "running healthy"],
     )
     assert result.returncode == 0, result.stderr
     assert state["health"] == []
