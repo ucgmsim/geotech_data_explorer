@@ -186,12 +186,24 @@ def test_run_uses_pinned_image_read_only_mounts_and_private_key_file(
     )
 
 
-def test_a_missing_data_link_stops_prepare(service_stub: Callable, base: Path):
-    (base / "data/current").unlink()
-    result, state = service_stub("prepare")
+@pytest.mark.parametrize("action", ["prepare", "run"])
+@pytest.mark.parametrize("fault", ["missing", "link to nothing", "link to a file"])
+def test_a_data_link_that_names_no_folder_stops_prepare_and_run(
+    service_stub: Callable, base: Path, action: str, fault: str
+):
+    link = base / "data/current"
+    link.unlink()
+    if fault == "link to nothing":
+        link.symlink_to("no-such-version")
+    elif fault == "link to a file":
+        link.symlink_to("geoNet_stats+2023-06-28.ll")
+    result, state = service_stub(action)
     assert result.returncode != 0
     assert "The data folder that data/current names is missing." in result.stderr
-    assert not any(call[:2] == ["container", "rm"] for call in state["calls"])
+    assert not any(
+        call[0] in ("run", "stop") or call[:2] == ["container", "rm"]
+        for call in state["calls"]
+    )
 
 
 def test_an_empty_base_stops_every_action(service_stub: Callable, release: Path):

@@ -32,7 +32,7 @@ for id in "$image_id" "$previous_image_id"; do
 done
 [[ "$release_id" != "$previous_release_id" ]] || refuse "the release and the previous release have the same id."
 [[ "$image_id" != "$previous_image_id" ]] || refuse "the release and the previous release have the same image."
-[[ "$previous_base" =~ ^/[^[:space:]\"\'\\\$\`@]*$ ]] || refuse "the previous base must be an absolute path without spaces or quotes."
+[[ "$previous_base" =~ ^/[A-Za-z0-9._/+-]+$ ]] || refuse "the previous base must be an absolute path of letters, digits and . _ / + - only."
 
 target=$mantle/releases/$release_id
 [[ ! -e "$target" ]] || refuse "docker/mantle/releases/$release_id is already there."
@@ -57,6 +57,10 @@ fill() {
 fill deployment.env
 fill nzgd_map.service
 
+# mktemp makes the folder private (700); the files are to be copied to the
+# server and read there by others.
+chmod 755 -- "$work"
+chmod 644 -- "$work/deployment.env" "$work/nzgd_map.service"
 mv -- "$work" "$target"
 trap - EXIT
 echo "done: wrote docker/mantle/releases/$release_id; read both files, then commit them"

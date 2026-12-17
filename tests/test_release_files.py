@@ -155,3 +155,50 @@ def test_a_folder_that_is_there_is_refused(mantle: Path):
     assert result.stderr.startswith("refused: ")
     assert (folder / "deployment.env").read_text() == "kept\n"
     assert [path.name for path in folder.parent.iterdir()] == [RELEASE_ID]
+
+
+@pytest.mark.parametrize(
+    "previous",
+    ["/x;hostname", "/x&y", "/x|y", "/x>y", "/x#y", "/x$y", "/x\ny", "/x'y", "/x y"],
+)
+def test_a_previous_base_with_a_character_bash_would_act_on_is_refused(
+    mantle: Path, previous: str
+):
+    result = make(mantle, *IDS, previous)
+    assert result.returncode == 1
+    assert result.stderr == (
+        "refused: the previous base must be an absolute path of letters, digits "
+        "and . _ / + - only.\n"
+    )
+    assert not (mantle / "releases").exists()
+
+
+def test_the_written_env_file_reads_back_as_given(mantle: Path):
+    previous = "/mnt/old_data/nzgd-map+1.x"
+    assert make(mantle, *IDS, previous).returncode == 0
+    folder = mantle / "releases" / RELEASE_ID
+    names = list(env_of(folder / "deployment.env"))
+    script = 'source "$1"; for n in "${@:2}"; do printf "%s\\n" "${!n}"; done'
+    result = subprocess.run(
+        ["bash", "-c", script, "bash", str(folder / "deployment.env"), *names],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert result.stdout.splitlines() == [
+        RELEASE_ID,
+        IMAGE_ID,
+        PREVIOUS_RELEASE_ID,
+        PREVIOUS_IMAGE_ID,
+        BASE,
+        previous,
+        "geoNet_stats+2023-06-28.ll",
+    ]
+
+
+def test_the_written_folder_and_files_have_the_modes_to_copy(mantle: Path):
+    assert make(mantle, *IDS).returncode == 0
+    folder = mantle / "releases" / RELEASE_ID
+    assert folder.stat().st_mode & 0o777 == 0o755
+    for path in folder.iterdir():
+        assert path.stat().st_mode & 0o777 == 0o644, path.name
