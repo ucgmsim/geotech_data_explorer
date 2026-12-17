@@ -1,3 +1,4 @@
+import errno
 import logging
 import os
 import sqlite3
@@ -197,22 +198,85 @@ def test_databases_that_cannot_be_read_are_refused_in_one_line(
     assert captured.err.startswith("refused: the databases could not be read: ")
 
 
-def test_a_map_with_no_sounding_leaves_that_page_out(
-    data_dir: Path,
-    capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
+def _change(path: Path, sql: str, *params: str) -> None:
+    with sqlite3.connect(path) as conn:
+        conn.execute(sql, params)
+    conn.close()
+
+
+def _refused(folder: Path, capsys: pytest.CaptureFixture[str], *options: str) -> str:
+    """Run the check, and give what it printed, which must be one refusal."""
+    assert check_data.main([str(folder), *options]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == "" and captured.err.count("\n") == 1
+    assert captured.err.startswith("refused: ") and "Traceback" not in captured.err
+    return captured.err.strip()
+
+
+@pytest.mark.parametrize(
+    ("emptied", "message"),
+    [
+        ("DELETE FROM cpt", "the databases hold no sounding"),
+        ("DELETE FROM spt_test", "the databases hold no borehole with an SPT test"),
+    ],
+)
+def test_data_without_a_sounding_or_an_spt_test_is_refused(
+    data_dir: Path, capsys: pytest.CaptureFixture[str], emptied: str, message: str
 ) -> None:
-    from geotech_data_explorer import queries
+    _change(data_dir / "curated.db", emptied)
+    assert _refused(data_dir, capsys, "--render") == f"refused: {message}"
 
-    real = queries.map_tests
 
-    def without_soundings(*arguments: str):
-        frame = real(*arguments)
-        return frame[frame["test_kind"] != "cpt"]
-
-    monkeypatch.setattr(queries, "map_tests", without_soundings)
-    assert check_data.main([str(data_dir), "--render"]) == 0
-    assert (
-        capsys.readouterr().out.strip()
-        == f"ok: build {BUILD_ID}, 2 tests on the map, pages: /, /record/1002"
+@pytest.mark.parametrize("method", ["andrus_2007_pleistocene", "brandenberg_2010"])
+def test_a_default_correlation_the_databases_do_not_hold_is_refused(
+    data_dir: Path, capsys: pytest.CaptureFixture[str], method: str
+) -> None:
+    _change(
+        data_dir / "vs30_estimates.db",
+        "DELETE FROM vs30_method WHERE method = ?",
+        method,
     )
+    assert _refused(data_dir, capsys, "--render") == (
+        f"refused: the databases do not hold the default correlation {method}"
+    )
+
+
+# The root account reads whatever the permissions say.
+needs_permissions = pytest.mark.skipif(
+    os.geteuid() == 0, reason="permissions do not bind the root account"
+)
+
+
+@needs_permissions
+def test_a_folder_that_cannot_be_entered_is_refused_in_one_line(
+    data_dir: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data_dir.chmod(stat.S_IRUSR | stat.S_IWUSR)
+    try:
+        said = _refused(data_dir, capsys)
+    finally:
+        data_dir.chmod(stat.S_IRWXU)
+    assert said == f"refused: {data_dir} cannot be read by this account"
+
+
+@needs_permissions
+def test_a_file_that_cannot_be_read_is_refused_in_one_line(
+    data_dir: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = data_dir / "curated.db"
+    path.chmod(stat.S_IWUSR)
+    try:
+        said = _refused(data_dir, capsys, "--render")
+    finally:
+        path.chmod(stat.S_IRUSR | stat.S_IWUSR)
+    assert said == f"refused: {path} cannot be read by this account"
+
+
+def test_an_error_of_the_system_is_refused_in_one_line(
+    data_dir: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A link to itself: the system cannot say whether a file is there.
+    path = data_dir / "curated.db"
+    path.unlink()
+    path.symlink_to(path.name)
+    assert _refused(data_dir, capsys).startswith(f"refused: [Errno {errno.ELOOP}]")

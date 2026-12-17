@@ -35,33 +35,63 @@ def _read_only_uri(path: Path) -> str:
     return f"{path.resolve().as_uri()}?mode=ro"
 
 
-def _read_build_info(path: Path) -> tuple[str, str, int, str, str, str]:
-    """Read the one row of ``build_info`` of the database at ``path``."""
-    not_a_database = DataError(f"{path} is not a database made by geotech_extract")
+def _check_readable(folder: Path, path: Path) -> None:
+    """Raise ``DataError`` unless the file at ``path`` is there and can be read.
+
+    The refusal says which is the case: the file is missing, or this account
+    cannot read it (it cannot enter the folder, or it cannot open the file).
+    Any other error of the system is raised as it is.
+    """
+    try:
+        path.stat()
+    except (FileNotFoundError, NotADirectoryError) as error:
+        raise DataError(f"{path} is missing") from error
+    except PermissionError as error:
+        # Looking at a file needs no permission on the file itself, only on
+        # the folders it is in: the account cannot enter one of them.
+        raise DataError(f"{folder} cannot be read by this account") from error
+    try:
+        path.open("rb").close()
+    except PermissionError as error:
+        raise DataError(f"{path} cannot be read by this account") from error
+    except IsADirectoryError:
+        return  # A folder in the place of the file: it is no database.
+
+
+def _query(path: Path, sql: str) -> list[tuple]:
+    """Give the rows of ``sql`` run on the database at ``path``.
+
+    Raises ``DataError`` if ``path`` cannot be read as such a database.
+    """
     try:
         conn = sqlite3.connect(_read_only_uri(path), uri=True)
         try:
-            rows = conn.execute(
-                "SELECT build_id, role, schema_version, package_version, "
-                "git_commit, built_at FROM build_info"
-            ).fetchall()
+            return conn.execute(sql).fetchall()
         finally:
             conn.close()
     except (sqlite3.DatabaseError, OSError) as error:
-        raise not_a_database from error
+        raise DataError(f"{path} is not a database made by geotech_extract") from error
+
+
+def _read_build_info(path: Path) -> tuple[str, str, int, str, str, str]:
+    """Read the one row of ``build_info`` of the database at ``path``."""
+    rows = _query(
+        path,
+        "SELECT build_id, role, schema_version, package_version, "
+        "git_commit, built_at FROM build_info",
+    )
     if len(rows) != 1:
-        raise not_a_database
+        raise DataError(f"{path} is not a database made by geotech_extract")
     return rows[0]
 
 
 def _scalar(path: Path, sql: str) -> object:
-    """Return the first value of the first row of ``sql`` run on ``path``."""
-    conn = sqlite3.connect(_read_only_uri(path), uri=True)
-    try:
-        row = conn.execute(sql).fetchone()
-    finally:
-        conn.close()
-    return None if row is None else row[0]
+    """Return the first value of the first row of ``sql`` run on ``path``.
+
+    Raises ``DataError``, naming ``path``, if the query cannot be run.
+    """
+    rows = _query(path, sql)
+    return rows[0][0] if rows else None
 
 
 def check_data_dir(folder: str | Path) -> BuildInfo:
@@ -73,8 +103,7 @@ def check_data_dir(folder: str | Path) -> BuildInfo:
     stamps = {}
     for name, (role, version) in EXPECTED.items():
         path = folder / name
-        if not path.exists():
-            raise DataError(f"{path} is missing")
+        _check_readable(folder, path)
         build_id, found_role, found_version, package_version, git_commit, built_at = (
             _read_build_info(path)
         )
@@ -89,17 +118,14 @@ def check_data_dir(folder: str | Path) -> BuildInfo:
 
     curated = folder / "curated.db"
     vs30 = folder / "vs30_estimates.db"
-    try:
-        vs30_curated_build_id = _scalar(vs30, "SELECT curated_build_id FROM vs30_run")
-        vs30_curation_started_at = _scalar(
-            vs30, "SELECT curation_started_at FROM vs30_run"
-        )
-        latest_started_at = _scalar(
-            curated,
-            "SELECT started_at FROM curation_run ORDER BY run_id DESC LIMIT 1",
-        )
-    except sqlite3.DatabaseError as error:
-        raise DataError(f"{vs30} is not a database made by geotech_extract") from error
+    vs30_curated_build_id = _scalar(vs30, "SELECT curated_build_id FROM vs30_run")
+    vs30_curation_started_at = _scalar(vs30, "SELECT curation_started_at FROM vs30_run")
+    latest_started_at = _scalar(
+        curated, "SELECT started_at FROM curation_run ORDER BY run_id DESC LIMIT 1"
+    )
+    # geotech_extract records every curation it makes of curated.db.
+    if latest_started_at is None:
+        raise DataError(f"{curated} is not a database made by geotech_extract")
 
     build_ids = {stamp.build_id for stamp in stamps.values()}
     if len(build_ids) != 1 or vs30_curated_build_id not in build_ids:

@@ -16,7 +16,8 @@ Put the three files in one folder and name the folder in `GEOTECH_DATA_DIR`:
 | `vs30_estimates.db` | The Vs30 methods, what each test gave them, and the estimates |
 
 Before it starts, the app checks the folder and refuses to start if anything is
-wrong. Each file must be there, must say which of the three it is and which
+wrong. Each file must be there and readable by the account that runs the app,
+must say which of the three it is and which
 version of its schema it has (`curated.db` version 3, `site_context.db`
 version 3, `vs30_estimates.db` version 2), and all three must come from one
 build. The Vs30 file must also have been made from the latest curation of

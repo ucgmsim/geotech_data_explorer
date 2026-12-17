@@ -4,8 +4,10 @@ Run ``python -m geotech_data_explorer.check_data <folder> [--render]``.
 
 Without ``--render`` it checks that the three databases are the ones this app
 reads and belong to one build. With ``--render`` it also makes the app on the
-folder and asks for the map, the health page and two record pages, so that a
-page that cannot be made is found before the folder is served.
+folder and asks for the map, the health page and two record pages (of the
+first sounding and of the first borehole with an SPT test), so that a page that
+cannot be made is found before the folder is served. Data that lacks a default
+correlation, a sounding or a borehole with an SPT test is refused.
 
 It writes nothing into the folder. A problem it knows is printed as one line
 beginning ``refused: `` on standard error, with exit status 1.
@@ -48,7 +50,7 @@ def _quiet(logger: logging.Logger) -> Iterator[None]:
         logger.handlers[:] = handlers
 
 
-def _first_test_id(tests: pd.DataFrame, kind: str) -> int | None:
+def _nzgd_id_of_first_test(tests: pd.DataFrame, kind: str) -> int | None:
     """Give the ``nzgd_id`` of the test of ``kind`` with the smallest ``test_id``."""
     of_kind = tests[tests["test_kind"] == kind]
     if of_kind.empty:
@@ -62,7 +64,8 @@ def _render(folder: Path, build: data.BuildInfo) -> str:
     Raises
     ------
     data.DataError
-        If the app cannot be made, or a page does not answer 200.
+        If the app cannot be made, the databases lack a default correlation,
+        a sounding or a borehole with an SPT test, or a page does not answer 200.
     """
     with tempfile.TemporaryDirectory() as instance_folder:
         app = create_app(
@@ -76,6 +79,14 @@ def _render(folder: Path, build: data.BuildInfo) -> str:
             instance_path=instance_folder,
         )
         with data.open_data(folder) as conn:
+            for default, kind in (
+                (constants.default_cpt_to_vs_correlation, "cpt to vs"),
+                (constants.default_spt_to_vs_correlation, "spt to vs"),
+            ):
+                if default not in queries.vs30_methods(conn, kind):
+                    raise data.DataError(
+                        f"the databases do not hold the default correlation {default}"
+                    )
             tests = queries.map_tests(
                 conn,
                 constants.default_cpt_to_vs_correlation,
@@ -83,10 +94,14 @@ def _render(folder: Path, build: data.BuildInfo) -> str:
                 constants.default_vs_to_vs30_correlation,
             )
         paths = ["/", "/health"]
-        for kind in ("cpt", "borehole"):
-            nzgd_id = _first_test_id(tests, kind)
-            if nzgd_id is not None:
-                paths.append(f"/record/{nzgd_id}")
+        for kind, held in (
+            ("cpt", "sounding"),
+            ("borehole", "borehole with an SPT test"),
+        ):
+            nzgd_id = _nzgd_id_of_first_test(tests, kind)
+            if nzgd_id is None:
+                raise data.DataError(f"the databases hold no {held}")
+            paths.append(f"/record/{nzgd_id}")
         client = app.test_client()
         with _quiet(app.logger):
             for path in paths:
@@ -122,6 +137,9 @@ def main(argv: list[str] | None = None) -> int:
     except (sqlite3.Error, pd.errors.DatabaseError) as unreadable:
         words = " ".join(str(unreadable).split())
         print(f"refused: the databases could not be read: {words}", file=sys.stderr)
+        return 1
+    except OSError as failed:
+        print(f"refused: {' '.join(str(failed).split())}", file=sys.stderr)
         return 1
     print(line)
     return 0
