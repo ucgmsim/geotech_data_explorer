@@ -1,4 +1,6 @@
+import logging
 import os
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -45,7 +47,9 @@ def test_a_page_that_fails_is_refused(
 
     monkeypatch.setattr(queries, "soundings", lambda *arguments: 1 / 0)
     assert check_data.main([str(data_dir), "--render"]) == 1
-    assert "refused: the page /record/1001 answered 500" in capsys.readouterr().err
+    captured = capsys.readouterr()
+    assert captured.out == "" and captured.err.count("\n") == 1
+    assert "refused: the page /record/1001 answered 500" in captured.err
 
 
 def test_it_runs_as_a_module(data_dir: Path) -> None:
@@ -93,12 +97,63 @@ def test_a_read_only_folder_is_not_written_to(
 def test_no_instance_folder_is_left_behind(
     data_dir: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    from geotech_data_explorer import queries
+
     temporary = tmp_path / "temporary"
     temporary.mkdir()
     monkeypatch.setenv("TMPDIR", str(temporary))
     monkeypatch.setattr("tempfile.tempdir", None)
     assert check_data.main([str(data_dir), "--render"]) == 0
     assert os.listdir(temporary) == []
+    monkeypatch.setattr(queries, "soundings", lambda *arguments: 1 / 0)
+    assert check_data.main([str(data_dir), "--render"]) == 1
+    assert os.listdir(temporary) == []
+
+
+def _logger_state() -> tuple[bool, bool, list[logging.Handler]]:
+    logger = logging.getLogger("geotech_data_explorer")
+    return logger.disabled, logger.propagate, logger.handlers[:]
+
+
+def test_the_logger_is_as_it_was_after_a_success(data_dir: Path) -> None:
+    before = _logger_state()
+    assert check_data.main([str(data_dir), "--render"]) == 0
+    assert _logger_state() == before
+
+
+def test_the_logger_is_as_it_was_after_a_refused_page(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from geotech_data_explorer import queries
+
+    monkeypatch.setattr(queries, "soundings", lambda *arguments: 1 / 0)
+    before = _logger_state()
+    assert check_data.main([str(data_dir), "--render"]) == 1
+    assert _logger_state() == before
+
+
+def test_the_logger_is_as_it_was_after_another_exception(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from geotech_data_explorer import queries
+
+    monkeypatch.setattr(queries, "map_tests", lambda *arguments: 1 / 0)
+    before = _logger_state()
+    with pytest.raises(ZeroDivisionError):
+        check_data.main([str(data_dir), "--render"])
+    assert _logger_state() == before
+
+
+def test_databases_that_cannot_be_read_are_refused_in_one_line(
+    data_dir: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with sqlite3.connect(data_dir / "curated.db") as conn:
+        conn.execute("DROP TABLE spt_test")
+    conn.close()
+    assert check_data.main([str(data_dir), "--render"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == "" and captured.err.count("\n") == 1
+    assert captured.err.startswith("refused: the databases could not be read: ")
 
 
 def test_a_map_with_no_sounding_leaves_that_page_out(

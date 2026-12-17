@@ -12,14 +12,41 @@ beginning ``refused: `` on standard error, with exit status 1.
 """
 
 import argparse
+import contextlib
+import logging
 import secrets
+import sqlite3
 import sys
 import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 
 import pandas as pd
 
 from geotech_data_explorer import constants, create_app, data, queries
+
+
+@contextlib.contextmanager
+def _quiet_app_logger() -> Iterator[None]:
+    """Keep the app's logger from printing, and put it back as it was on leaving.
+
+    Flask logs a traceback when a page fails. The command reports that in one
+    line instead. The logger is shared by every app of the process, so its
+    state is restored whatever happens.
+    """
+    logger = logging.getLogger(__name__.partition(".")[0])
+    disabled, propagate, handlers = (
+        logger.disabled,
+        logger.propagate,
+        logger.handlers[:],
+    )
+    logger.disabled = True
+    try:
+        yield
+    finally:
+        logger.disabled = disabled
+        logger.propagate = propagate
+        logger.handlers[:] = handlers
 
 
 def _first_test_id(tests: pd.DataFrame, kind: str) -> int | None:
@@ -49,8 +76,6 @@ def _render(folder: Path, build: data.BuildInfo) -> str:
             },
             instance_path=instance_folder,
         )
-        # A failing page is reported in the one line, not as a logged traceback.
-        app.logger.disabled = True
         with data.open_data(folder) as conn:
             tests = queries.map_tests(
                 conn,
@@ -87,13 +112,17 @@ def main(argv: list[str] | None = None) -> int:
     arguments = parser.parse_args(argv)
     try:
         build = data.check_data_dir(arguments.folder)
-        line = (
-            _render(arguments.folder, build)
-            if arguments.render
-            else f"ok: build {build.build_id}"
-        )
+        if arguments.render:
+            with _quiet_app_logger():
+                line = _render(arguments.folder, build)
+        else:
+            line = f"ok: build {build.build_id}"
     except data.DataError as refusal:
         print(f"refused: {refusal}", file=sys.stderr)
+        return 1
+    except (sqlite3.Error, pd.errors.DatabaseError) as unreadable:
+        words = " ".join(str(unreadable).split())
+        print(f"refused: the databases could not be read: {words}", file=sys.stderr)
         return 1
     print(line)
     return 0
