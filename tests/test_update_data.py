@@ -79,6 +79,12 @@ NOT_BACK = (
     "look at nzgd_map.service"
 )
 INTERRUPTED = "refused: interrupted; nothing was changed"
+INTERRUPTED_BACK = f"failed: interrupted; the site serves {OLD} again"
+INTERRUPTED_NOT_BACK = (
+    f"failed: interrupted, and the site did not come up on {OLD}: "
+    "look at nzgd_map.service"
+)
+JOURNAL = "(the stand-in journal of nzgd_map.service)"
 OLDER = "These older folders are no longer used and may be removed by hand:"
 
 STAND_IN = """\
@@ -178,6 +184,7 @@ def check(state, args):
         capture_output=True,
         text=True,
         env={**os.environ, "PYTHONPATH": state["repository"]},
+        cwd=state["repository"],
         check=False,
     )
     # In the container the folder is /data.
@@ -266,6 +273,8 @@ elif command == "curl" and args[-1:] == ["http://127.0.0.1:7777/nzgd/health"]:
 elif command == "journalctl" and args == [
     "-u", "nzgd_map.service", "-n", "40", "--no-pager"
 ]:
+    link = Path(state["base"], "data", "current")
+    change(lambda state: state["journal_saw"].append(os.readlink(link)))
     print("(the stand-in journal of nzgd_map.service)")
 elif command == "chown" and args[:2] == ["--", "root:root"]:
     pass
@@ -367,11 +376,12 @@ class Site:
                     "every_start_fails": False,
                     "restarts": [],
                     "checked": [],
-                    "check": "real",
+                    "check": "ok",
                     "cp": "copy",
                     "block": {},
                     "started": {},
                     "pass_through": {},
+                    "journal_saw": [],
                 }
             )
         )
@@ -585,7 +595,7 @@ def test_the_good_path(site: Site):
 
 
 def test_a_bot_version_keeps_its_name(site: Site):
-    run = site.run(str(site.source), check="ok")
+    run = site.run(str(site.source))
     assert run.last == DONE
     assert (site.data / "2027-01-09_gex-1.0.0").is_dir()
 
@@ -602,7 +612,7 @@ def test_a_bot_version_keeps_its_name(site: Site):
 )
 def test_another_folder_is_named_for_its_build(site: Site, build_id: str, version: str):
     source = make_version(site.folder / "elsewhere" / "databases", build_id)
-    run = site.run(str(source), check="ok")
+    run = site.run(str(source))
     assert run.last == (
         f"done: the site serves {version} (build {build_id}); before it served {OLD}"
     )
@@ -620,7 +630,7 @@ def test_the_folder_may_be_given_with_a_slash_relative_or_through_a_link(
         "a relative path": f"upload/{NEW}",
         "a link": "latest/",
     }[given]
-    run = site.run(argument, cwd=site.folder, check="ok")
+    run = site.run(argument, cwd=site.folder)
     # The name comes from the folder the link leads to, not from the link.
     assert run.last == DONE
     assert site.links()["current"] == NEW
@@ -629,7 +639,7 @@ def test_the_folder_may_be_given_with_a_slash_relative_or_through_a_link(
 def test_a_link_is_renamed_over_the_old_one(site: Site):
     site.record("ln")
     site.record("mv")
-    run = site.run(str(site.source), check="ok")
+    run = site.run(str(site.source))
     assert run.last == DONE
     # Each link is made under another name, so that the live one is never
     # missing, not even for a moment.
@@ -641,8 +651,20 @@ def test_a_link_is_renamed_over_the_old_one(site: Site):
     assert site.links() == {"current": NEW, "previous": OLD}
 
 
+def test_python_modules_in_the_current_folder_are_never_imported(site: Site):
+    # sudo keeps the folder that a command is started from: nothing that lies
+    # there may run as root.
+    here = site.folder / "here"
+    here.mkdir()
+    for name in ["sqlite3", "json"]:
+        (here / f"{name}.py").write_text('open(__file__ + ".imported", "w").close()\n')
+    run = site.run(os.path.relpath(site.source, here), cwd=here)
+    assert sorted(path.name for path in here.iterdir()) == ["json.py", "sqlite3.py"]
+    assert run.last == DONE
+
+
 def test_the_script_waits_while_the_container_starts(site: Site):
-    run = site.run(str(site.source), check="ok", start_faults=["slow"])
+    run = site.run(str(site.source), start_faults=["slow"])
     assert run.last == DONE
     assert len(run.calls("sleep")) == 2
 
@@ -683,8 +705,41 @@ def test_a_release_that_does_not_run_is_refused(site: Site):
     assert not (site.data / NEW).exists()
 
 
+@pytest.mark.parametrize("current", ["none", "a link to nothing"])
+def test_data_current_must_name_a_data_folder(site: Site, current: str):
+    (site.data / "current").unlink()
+    if current == "a link to nothing":
+        (site.data / "current").symlink_to("2026-01-01_gex-0.1.0")
+    run = site.run(str(site.source))
+    assert run.last == (
+        "refused: data/current does not name a data folder, "
+        "so there would be nothing to go back to"
+    )
+    assert run.returncode != 0
+    assert not (site.data / NEW).exists() and site.leftovers() == []
+    assert not run.calls("sudo") and run.restarts() == 0
+    assert site.links()["previous"] == EARLIER
+
+
+def test_an_unforeseen_failure_before_the_switch_changes_nothing(site: Site):
+    process = site.start(str(site.source), block={"check": [1]})
+    site.wait_until_blocked("check", process)
+    # Someone removes data/current by hand while the check runs: the script
+    # cannot read the link it would put back, and stops before the switch.
+    (site.data / "current").unlink()
+    site.release_block("check")
+    run = site.finish(process)
+    assert run.last == (
+        "refused: a step failed (see the lines above); nothing was changed"
+    )
+    assert run.returncode != 0
+    assert not (site.data / NEW).exists() and site.leftovers() == []
+    assert run.restarts() == 0
+    assert site.links() == {"current": None, "previous": EARLIER}
+
+
 def test_a_second_run_is_refused_while_one_works(site: Site):
-    first = site.start(str(site.source), check="ok", block={"check": [1]})
+    first = site.start(str(site.source), block={"check": [1]})
     site.wait_until_blocked("check", first)
 
     second = site.run(str(site.source))
@@ -764,7 +819,7 @@ def test_sums_are_checked_when_they_are_there(site: Site, forms: list[str]):
     lines = [site.sum_line(name, form) for name, form in zip(FILES, forms)]
     (site.source / "README.txt").write_text("What these files are.\n")
     site.write_sums([site.sum_line("README.txt"), *lines])
-    run = site.run(str(site.source), check="ok")
+    run = site.run(str(site.source))
     assert run.last == DONE
     assert "SHA256SUMS.txt" in run.output
     assert "SQLite checks each copy" not in run.output
@@ -829,9 +884,47 @@ def test_what_a_killed_run_left_is_removed(site: Site):
     for name in [".incoming.Ab3dEf9h", ".incoming.zz"]:
         (site.data / name).mkdir()
         (site.data / name / "curated.db").write_text("half a copy")
-    run = site.run(str(site.source), check="ok")
+    run = site.run(str(site.source))
     assert run.last == DONE
     assert site.leftovers() == []
+
+
+@pytest.mark.parametrize(
+    "version, link", [(OLD, "current"), (EARLIER, "previous"), (ANCIENT, None)]
+)
+def test_discarding_keeps_a_folder_that_a_link_names(
+    site: Site, version: str, link: str | None
+):
+    if version == ANCIENT:
+        make_version(site.data / ANCIENT, ANCIENT_BUILD)
+    script = (
+        'data_base=$2; data_incoming=""; data_made=$2/data/$3; source "$1"; '
+        'data_discard; echo "status $?"'
+    )
+    library = str(site.release / "data-lib.sh")
+    done = subprocess.run(
+        [
+            str(site.bin / "bash"),
+            "-c",
+            script,
+            "bash",
+            library,
+            str(site.base),
+            version,
+        ],
+        env=site.environment(),
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    if link is None:  # a folder that no link names is removed
+        assert (done.stdout, done.stderr) == ("status 0\n", "")
+        assert not (site.data / version).exists()
+    else:
+        assert done.stdout == "status 1\n"
+        assert done.stderr == f"{site.data / version} is kept: data/{link} names it.\n"
+        assert (site.data / version / "curated.db").is_file()
 
 
 # ------------------------------------------------------------ the app's check
@@ -840,7 +933,7 @@ def test_what_a_killed_run_left_is_removed(site: Site):
 def test_what_the_app_refuses_is_not_kept(site: Site):
     shutil.rmtree(site.source)
     make_version(site.source, NEW_BUILD, curated_schema_version=2)
-    run = site.run(str(site.source))
+    run = site.run(str(site.source), check="real")
     assert run.last == (
         "refused: /data/curated.db has schema version 2; this app reads version 3"
     )
@@ -864,7 +957,7 @@ def test_a_check_that_cannot_run_is_refused(site: Site):
 def test_a_version_that_does_not_come_up_is_put_back(site: Site, had_previous: bool):
     if not had_previous:
         (site.data / "previous").unlink()
-    run = site.run(str(site.source), check="ok", start_faults=["fail"])
+    run = site.run(str(site.source), start_faults=["fail"])
     assert run.last == PUT_BACK
     assert run.returncode != 0
     assert site.links() == {
@@ -878,12 +971,14 @@ def test_a_version_that_does_not_come_up_is_put_back(site: Site, had_previous: b
     second = len(systemctl) - 1 - systemctl[::-1].index(["restart", "nzgd_map.service"])
     assert systemctl[second - 1] == ["reset-failed", "nzgd_map.service"]
     assert site.state()["mount"] == str(site.data / OLD)
-    journal = run.lines.index("(the stand-in journal of nzgd_map.service)")
-    assert journal < len(run.lines) - 1
+    # The links are back before anything is printed: systemd may restart the
+    # service by itself at any moment.
+    assert site.state()["journal_saw"] == [OLD]
+    assert run.lines.index(JOURNAL) < len(run.lines) - 1
 
 
 def test_another_build_answering_is_a_failure(site: Site):
-    run = site.run(str(site.source), check="ok", start_faults=["other build"])
+    run = site.run(str(site.source), start_faults=["other build"])
     assert run.last == PUT_BACK
     assert "The site answers with build 2099-01-01T00:00:00Z-another" in run.output
     assert site.links() == {"current": OLD, "previous": EARLIER}
@@ -897,7 +992,7 @@ def test_a_container_that_is_not_the_new_one_is_a_failure(site: Site, fault: str
         # Two folders can hold one build: then only the mount tells them apart.
         shutil.rmtree(site.source)
         make_version(site.source, OLD_BUILD)
-    run = site.run(str(site.source), check="ok", start_faults=[fault])
+    run = site.run(str(site.source), start_faults=[fault])
     assert run.last == PUT_BACK
     assert site.links() == {"current": OLD, "previous": EARLIER}
     assert not (site.data / NEW).exists()
@@ -905,7 +1000,7 @@ def test_a_container_that_is_not_the_new_one_is_a_failure(site: Site, fault: str
 
 
 def test_a_failed_return_is_not_called_a_success(site: Site):
-    run = site.run(str(site.source), check="ok", every_start_fails=True)
+    run = site.run(str(site.source), every_start_fails=True)
     assert run.last == NOT_BACK
     assert run.returncode != 0
     assert not any(line.startswith("done:") for line in run.lines)
@@ -913,6 +1008,9 @@ def test_a_failed_return_is_not_called_a_success(site: Site):
     assert site.links() == {"current": OLD, "previous": EARLIER}
     assert (site.data / NEW).is_dir()
     assert site.state()["restarts"] == [NEW, OLD]
+    # The journal again, of the return this time, just before the last line.
+    assert site.state()["journal_saw"] == [OLD, OLD]
+    assert run.lines.count(JOURNAL) == 2 and run.lines[-2] == JOURNAL
 
 
 # ----------------------------------------------------------------- --back
@@ -944,7 +1042,7 @@ def test_going_back_needs_earlier_data(site: Site, previous: str):
 def test_going_back_checks_the_earlier_data_first(site: Site):
     shutil.rmtree(site.data / EARLIER)
     make_version(site.data / EARLIER, EARLIER_BUILD, curated_schema_version=2)
-    run = site.run("--back")
+    run = site.run("--back", check="real")
     assert run.last == (
         "refused: /data/curated.db has schema version 2; this app reads version 3"
     )
@@ -955,7 +1053,6 @@ def test_going_back_checks_the_earlier_data_first(site: Site):
 def test_a_failed_going_back_swaps_back(site: Site, every_start_fails: bool):
     run = site.run(
         "--back",
-        check="ok",
         start_faults=["fail"],
         every_start_fails=every_start_fails,
     )
@@ -971,6 +1068,7 @@ def test_a_failed_going_back_swaps_back(site: Site, every_start_fails: bool):
     assert site.links() == {"current": OLD, "previous": EARLIER}
     assert (site.data / OLD).is_dir() and (site.data / EARLIER).is_dir()
     assert site.state()["restarts"] == [EARLIER, OLD]
+    assert site.state()["journal_saw"] == [OLD] * (2 if every_start_fails else 1)
 
 
 # ------------------------------------------------------------ interruptions
@@ -993,7 +1091,7 @@ def test_an_interruption_puts_everything_back(
     name, whom = how
     if stage == "cp":
         site.stand_in("cp")
-    process = site.start(str(site.source), check="ok", block={stage: [1]})
+    process = site.start(str(site.source), block={stage: [1]})
     site.wait_until_blocked(stage, process)
     number = getattr(signal, name)
     if whom == "the script":
@@ -1004,7 +1102,8 @@ def test_an_interruption_puts_everything_back(
     run = site.finish(process)
     assert run.returncode == 128 + number
     if stage == "restart":
-        assert run.last == PUT_BACK
+        assert run.last == INTERRUPTED_BACK
+        assert not run.calls("journalctl")
         assert site.links() == {"current": OLD, "previous": EARLIER}
         assert not (site.data / NEW).exists()
         assert site.state()["restarts"][-1] == OLD
@@ -1015,8 +1114,24 @@ def test_an_interruption_puts_everything_back(
     assert site.leftovers() == []
 
 
+def test_an_interruption_where_the_return_fails_too_says_so(site: Site):
+    process = site.start(str(site.source), block={"restart": [1]})
+    site.wait_until_blocked("restart", process)
+    site.set(every_start_fails=True)
+    os.killpg(process.pid, signal.SIGHUP)
+    run = site.finish(process)
+    assert run.last == INTERRUPTED_NOT_BACK
+    assert run.returncode == 128 + signal.SIGHUP
+    # The links name the old data, nothing is removed, and the journal of the
+    # failed return is printed just before the last line.
+    assert site.links() == {"current": OLD, "previous": EARLIER}
+    assert (site.data / NEW).is_dir()
+    assert site.state()["journal_saw"] == [OLD]
+    assert run.lines[-2] == JOURNAL
+
+
 def test_a_second_signal_does_not_cut_the_putting_back_short(site: Site):
-    process = site.start(str(site.source), check="ok", block={"restart": [1, 2]})
+    process = site.start(str(site.source), block={"restart": [1, 2]})
     site.wait_until_blocked("restart", process)
     os.killpg(process.pid, signal.SIGHUP)
     site.wait_until_blocked("restart", process, number=2)
@@ -1024,14 +1139,14 @@ def test_a_second_signal_does_not_cut_the_putting_back_short(site: Site):
     os.killpg(process.pid, signal.SIGTERM)
     site.release_block("restart", number=2)
     run = site.finish(process)
-    assert run.last == PUT_BACK
+    assert run.last == INTERRUPTED_BACK
     assert site.links() == {"current": OLD, "previous": EARLIER}
     assert not (site.data / NEW).exists()
     assert site.state()["restarts"] == [OLD]
 
 
 def test_a_terminal_that_is_gone_does_not_stop_the_putting_back(site: Site):
-    process = site.start(str(site.source), check="ok", block={"restart": [1]})
+    process = site.start(str(site.source), block={"restart": [1]})
     site.wait_until_blocked("restart", process)
     # Nobody reads what the script writes any more: each line it writes fails.
     process.stdout.close()

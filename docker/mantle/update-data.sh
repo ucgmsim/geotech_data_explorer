@@ -21,6 +21,7 @@ update_release=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
 update_unit=/etc/systemd/system/nzgd_map.service
 update_last=""         # the line the script ends with
 update_phase=checking  # checking: nothing has changed; switched; done
+update_interrupt=0     # 1 after Ctrl-C, a kill or a lost connection
 data_incoming=""
 data_made=""
 
@@ -30,20 +31,38 @@ end_with() {
     exit 1
 }
 
-# Point the links back to what they were, restart, and check that the site
-# serves the earlier data again. Only then remove the version's folder.
-update_put_back() {
+update_journal() {
     echo "The last lines of the journal of nzgd_map.service:" >&2
     journalctl -u nzgd_map.service -n 40 --no-pager >&2
-    echo "Putting the site back on $update_before; this can take some minutes." >&2
-    if data_set_link current "$update_before_current" \
+}
+
+# Point the links back to what they were, restart, and check that the site
+# serves the earlier data again. Only then remove the version's folder.
+# The links go back first, before anything is printed: systemd may restart
+# the service by itself at any moment, and it must find the earlier data.
+update_put_back() {
+    local links=0
+    data_set_link current "$update_before_current" \
         && data_set_link previous "$update_before_previous" \
+        && links=1
+    (( update_interrupt )) || update_journal
+    echo "Putting the site back on $update_before; this can take some minutes." >&2
+    if (( links )) \
         && { systemctl reset-failed nzgd_map.service; systemctl restart nzgd_map.service; } \
         && data_serves "$update_before_folder" >/dev/null; then
         data_discard
-        update_last="failed: the site did not come up on $update_version; it serves $update_before again"
+        if (( update_interrupt )); then
+            update_last="failed: interrupted; the site serves $update_before again"
+        else
+            update_last="failed: the site did not come up on $update_version; it serves $update_before again"
+        fi
     else
-        update_last="failed: the site did not come up on $update_version, and not on $update_before either: look at nzgd_map.service"
+        update_journal  # now of the return, which failed too
+        if (( update_interrupt )); then
+            update_last="failed: interrupted, and the site did not come up on $update_before: look at nzgd_map.service"
+        else
+            update_last="failed: the site did not come up on $update_version, and not on $update_before either: look at nzgd_map.service"
+        fi
     fi
 }
 
@@ -75,6 +94,7 @@ update_end() {
 # Ctrl-C, a kill, or a lost ssh connection: end as any failure does.
 update_interrupted() {  # STATUS
     trap '' INT TERM HUP PIPE  # a second one must not stop update_end
+    update_interrupt=1
     [[ $update_phase != checking ]] || update_last="refused: interrupted; nothing was changed"
     exit "$1"
 }

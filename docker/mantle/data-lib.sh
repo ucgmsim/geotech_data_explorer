@@ -15,6 +15,11 @@
 #   data_made      the version's folder that this run made. data_discard removes
 #                  it; the caller clears this variable once that folder serves.
 #
+# A caller must:
+#   - set LC_ALL=C, so that [A-Za-z] in the checks of names means plain letters;
+#   - leave file descriptor 9 alone: data_lock holds the lock on it;
+#   - hold data_lock before data_place, which removes what a killed run left.
+#
 # Each step is checked by hand ("|| return 1"): bash's "set -e" does not reach
 # into a function that is called after "if", "&&" or "||".
 
@@ -34,7 +39,8 @@ data_has_files() {  # FOLDER
 
 # Print the build id written in FOLDER/curated.db.
 data_build_id() {  # FOLDER
-    python3 - "$1/curated.db" <<'PY'
+    # -I: never import a module from the current folder; root runs this.
+    python3 -I - "$1/curated.db" <<'PY'
 import pathlib
 import sqlite3
 import sys
@@ -69,24 +75,25 @@ data_version_of() {  # FOLDER
     printf '%s\n' "$name"
 }
 
-# SQLite's own check of one database file, read-only. Silent where it is whole.
-data_sqlite_check() {  # FILE
-    python3 - "$1" <<'PY'
+# SQLite's own check of database files, read-only. Silent where all are whole.
+data_sqlite_check() {  # FILE...
+    # -I: never import a module from the current folder; root runs this.
+    python3 -I - "$@" <<'PY'
 import pathlib
 import sqlite3
 import sys
 
-path = pathlib.Path(sys.argv[1])
-try:
-    uri = path.resolve().as_uri() + "?mode=ro&immutable=1"
-    connection = sqlite3.connect(uri, uri=True)
-    rows = connection.execute("PRAGMA quick_check").fetchall()
-    connection.close()
-except sqlite3.Error as error:
-    sys.exit(f"SQLite cannot read the copy of {path.name}: {error}")
-if rows != [("ok",)]:
-    found = " ".join(" ".join(str(row[0]).split()) for row in rows[:3])
-    sys.exit(f"SQLite finds the copy of {path.name} damaged: {found}")
+for path in map(pathlib.Path, sys.argv[1:]):
+    try:
+        uri = path.resolve().as_uri() + "?mode=ro&immutable=1"
+        connection = sqlite3.connect(uri, uri=True)
+        rows = connection.execute("PRAGMA quick_check").fetchall()
+        connection.close()
+    except sqlite3.Error as error:
+        sys.exit(f"SQLite cannot read the copy of {path.name}: {error}")
+    if rows != [("ok",)]:
+        found = " ".join(" ".join(str(row[0]).split()) for row in rows[:3])
+        sys.exit(f"SQLite finds the copy of {path.name} damaged: {found}")
 PY
 }
 
@@ -169,9 +176,8 @@ data_place() {  # FOLDER VERSION
         done
     else
         echo "There is no SHA256SUMS.txt beside them, so SQLite checks each copy; this can take some minutes."
-        for name in curated.db site_context.db vs30_estimates.db; do
-            data_sqlite_check "$data_incoming/$name" || { data_discard; return 1; }
-        done
+        data_sqlite_check "$data_incoming"/{curated,site_context,vs30_estimates}.db \
+            || { data_discard; return 1; }
     fi
 
     # The name was free above, and the lock keeps other runs from taking it.
@@ -242,7 +248,8 @@ data_serving_build() {
     local answer
     answer=$(curl --fail --silent --show-error --max-time 10 http://127.0.0.1:7777/nzgd/health) \
         || return 1
-    python3 -c '
+    # -I: never import a module from the current folder; root runs this.
+    python3 -I -c '
 import json
 import sys
 
