@@ -1,5 +1,6 @@
 """The figures: the map's markers, sizes and hover text, the histogram, and the
-plots of a sounding's trace and of a borehole's SPT tests."""
+plots of a sounding's trace, of a borehole's SPT tests, of a velocity profile
+and of a dilatometer test."""
 
 from pathlib import Path
 
@@ -185,3 +186,165 @@ def test_the_words_of_a_refusal_are_escaped_in_the_hover_text():
     ).astype({"n_value": "Int64"})
     figure = plotting.spt_figure(tests)
     assert "<b>" not in figure.data[0].hovertext[0]
+
+
+def test_an_interval_profile_is_drawn_as_steps_with_a_break(data_dir: Path):
+    with data.open_data(data_dir) as conn:
+        figure = plotting.velocity_figure(
+            queries.velocity_readings(conn, 40000001), "S"
+        )
+    (line,) = figure.data
+    assert line.name == "Velocity" and not line.connectgaps
+    assert [None if pd.isna(x) else x for x in line.x] == [
+        150,
+        150,
+        200,
+        200,
+        None,
+        260,
+        260,
+    ]
+    assert [None if pd.isna(y) else y for y in line.y] == [0, 5, 5, 10, None, 12, 15]
+    assert figure.layout.xaxis.title.text == "S-wave velocity (m/s)"
+    assert figure.layout.yaxis.autorange == "reversed"
+
+
+def test_a_point_profile_shows_the_bounds_its_file_gives(data_dir: Path):
+    with data.open_data(data_dir) as conn:
+        readings = queries.velocity_readings(conn, 40000002)
+    line, bounds = plotting.velocity_figure(readings, "S").data
+    assert list(line.x) == [120, 140, 160] and list(line.y) == [1, 2, 3]
+    assert bounds.name == "Bounds given by the file"
+    assert list(bounds.x) == [120, 160] and list(bounds.y) == [1, 3]
+    assert list(bounds.error_x.array) == [15, 15]
+    assert list(bounds.error_x.arrayminus) == [10, 10]
+
+
+def test_a_dilatometer_test_is_drawn_in_two_panels(data_dir: Path):
+    with data.open_data(data_dir) as conn:
+        full = plotting.dilatometer_figure(queries.dilatometer_readings(conn, 50000001))
+        without = plotting.dilatometer_figure(
+            queries.dilatometer_readings(conn, 50000002)
+        )
+    assert [t.name for t in full.data] == ["p0", "p1", "A", "B"]
+    # Only the traces with points: the empty panel holds an empty trace, as
+    # Plotly draws no panel without one.
+    assert [t.name for t in without.data if len(t.x)] == ["p0", "p1"]
+    assert (
+        _notes(without).count("Not given") == 1 and _notes(full).count("Not given") == 0
+    )
+
+
+def test_the_velocity_and_the_depth_axis_of_each_wave_are_named(data_dir: Path):
+    with data.open_data(data_dir) as conn:
+        figure = plotting.velocity_figure(
+            queries.velocity_readings(conn, 40000003), "P"
+        )
+    (line,) = figure.data
+    assert line.mode == "lines+markers"
+    assert figure.layout.xaxis.title.text == "P-wave velocity (m/s)"
+    assert figure.layout.yaxis.title.text == "Depth (m)"
+    assert figure.layout.height == 500
+
+
+def test_the_hover_text_gives_the_value_its_unit_and_the_depth(data_dir: Path):
+    with data.open_data(data_dir) as conn:
+        line, bounds = plotting.velocity_figure(
+            queries.velocity_readings(conn, 40000002), "S"
+        ).data
+        p0, *_ = plotting.dilatometer_figure(
+            queries.dilatometer_readings(conn, 50000001)
+        ).data
+    assert line.hovertemplate == "%{x:.0f} m/s at %{y:.2f} m<extra></extra>"
+    # The bounds share the axis and the unit of the velocity: their hover text
+    # says what they are.
+    assert bounds.hovertemplate.startswith("Bounds given by the file: ")
+    assert bounds.hovertemplate.endswith(" m/s at %{y:.2f} m<extra></extra>")
+    assert p0.hovertemplate == "p0 = %{x:.1f} kPa at %{y:.2f} m<extra></extra>"
+
+
+def test_a_bound_on_the_wrong_side_gives_no_negative_error_bar():
+    readings = pd.DataFrame(
+        {
+            "top_depth_m": [None],
+            "bottom_depth_m": [None],
+            "depth_m": [1.0],
+            "velocity_m_per_s": [120.0],
+            "lower_bound_m_per_s": [130.0],
+            "upper_bound_m_per_s": [100.0],
+        }
+    ).astype(float)
+    _, bounds = plotting.velocity_figure(readings, "S").data
+    assert list(bounds.error_x.array) == [0] and list(bounds.error_x.arrayminus) == [0]
+
+
+def test_the_bounds_of_an_interval_are_drawn_at_its_middle():
+    readings = pd.DataFrame(
+        {
+            "top_depth_m": [2.0],
+            "bottom_depth_m": [4.0],
+            "depth_m": [None],
+            "velocity_m_per_s": [200.0],
+            "lower_bound_m_per_s": [180.0],
+            "upper_bound_m_per_s": [230.0],
+        }
+    ).astype(float)
+    _, bounds = plotting.velocity_figure(readings, "S").data
+    assert list(bounds.y) == [3.0]
+
+
+def test_the_figures_are_made_from_tests_without_readings(data_dir: Path):
+    with data.open_data(data_dir) as conn:
+        velocity = queries.velocity_readings(conn, 40000001).iloc[0:0]
+        dilatometer = queries.dilatometer_readings(conn, 50000001).iloc[0:0]
+    figure = plotting.velocity_figure(velocity, "S")
+    (line,) = figure.data
+    assert line.name == "Velocity" and len(line.x) == 0
+    assert _notes(figure) == ["Not given"]
+    figure = plotting.dilatometer_figure(dilatometer)
+    assert [len(trace.x) for trace in figure.data] == [0, 0]
+    assert _notes(figure).count("Not given") == 2
+
+
+def test_the_note_of_a_dilatometer_panel_is_placed_in_that_panel(data_dir: Path):
+    with data.open_data(data_dir) as conn:
+        figure = plotting.dilatometer_figure(
+            queries.dilatometer_readings(conn, 50000002)
+        )
+    (note,) = [n for n in figure.layout.annotations if n.text == "Not given"]
+    assert (note.xref, note.yref, note.x, note.y) == (
+        "x2 domain",
+        "y2 domain",
+        0.5,
+        0.5,
+    )
+    # Plotly draws a panel only if a trace is on it; without one, the note
+    # would be drawn in the first panel.
+    (empty,) = [trace for trace in figure.data if trace.xaxis == "x2"]
+    assert len(empty.x) == 0 and empty.name is None and empty.showlegend is False
+    assert [n.text for n in figure.layout.annotations][:2] == [
+        "Corrected pressures (kPa)",
+        "Readings (kPa)",
+    ]
+    drawn = [trace for trace in figure.data if len(trace.x)]
+    assert all(trace.mode == "lines+markers" for trace in drawn)
+    assert not any(trace.connectgaps for trace in drawn)
+
+
+def test_a_profile_with_readings_has_no_note(data_dir: Path):
+    with data.open_data(data_dir) as conn:
+        figure = plotting.velocity_figure(
+            queries.velocity_readings(conn, 40000001), "S"
+        )
+    assert _notes(figure) == []
+
+
+def test_the_steps_at_the_least_and_greatest_velocity_are_off_the_edges(
+    data_dir: Path,
+):
+    with data.open_data(data_dir) as conn:
+        figure = plotting.velocity_figure(
+            queries.velocity_readings(conn, 40000001), "S"
+        )
+    low, high = figure.layout.xaxis.autorangeoptions.include
+    assert low < 150 and high > 260

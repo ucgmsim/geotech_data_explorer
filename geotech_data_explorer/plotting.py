@@ -1,7 +1,8 @@
 """The figures of the app.
 
 The map and the histogram, which handle a missing value explicitly, and the
-plots of a sounding's trace and of a borehole's SPT tests on the record page.
+plots of the record page: a sounding's trace, a borehole's SPT tests, a
+velocity profile and a dilatometer test.
 """
 
 from html import escape
@@ -30,6 +31,16 @@ LABELS = dict(COLOUR_VARIABLES)
 
 # Where the plot of the SPT tests draws a refused test.
 REFUSED_N = 50
+
+# Two intervals of a velocity profile further apart than this (in metres) are
+# not joined by the line.
+INTERVAL_GAP_M = 0.001
+
+# The colours of the traces that share one panel of the record page: the first
+# three of a palette checked for readers who see colours differently.
+SERIES_COLOURS = ("#257de0", "#f47230", "#00b894")
+# The shapes of their markers, so that the traces differ in more than colour.
+SERIES_SYMBOLS = ("circle", "square", "diamond")
 
 
 def _numeric(series: pd.Series) -> pd.Series:
@@ -231,6 +242,41 @@ CPT_CHANNELS = [
 ]
 
 
+def _panels(titles: list[str]) -> go.Figure:
+    """Make panels side by side that share one depth axis, depth downwards.
+
+    Each title is written above its panel; the panels are 500 pixels high.
+    """
+    figure = make_subplots(
+        rows=1,
+        cols=len(titles),
+        shared_yaxes=True,
+        subplot_titles=titles,
+        horizontal_spacing=0.03,
+    )
+    figure.update_yaxes(autorange="reversed", row=1, col=1, title_text="Depth (m)")
+    # The top margin keeps the titles clear of Plotly's buttons above them.
+    figure.update_layout(margin={"l": 60, "r": 10, "t": 60, "b": 30}, height=500)
+    return figure
+
+
+def _note_on_panel(figure: go.Figure, column: int, text: str) -> None:
+    """Write a note in the middle of a panel, numbered from 1.
+
+    The panels are those of ``_panels``; a figure of one plot is panel 1.
+    """
+    # Plotly names the first axis "x", not "x1".
+    axis = "" if column == 1 else column
+    figure.add_annotation(
+        text=text,
+        xref=f"x{axis} domain",
+        yref=f"y{axis} domain",
+        x=0.5,
+        y=0.5,
+        showarrow=False,
+    )
+
+
 def cpt_figure(readings: pd.DataFrame) -> go.Figure:
     """Plot a sounding's trace: three panels side by side, depth downwards.
 
@@ -238,13 +284,7 @@ def cpt_figure(readings: pd.DataFrame) -> go.Figure:
     value at all gives an empty panel with the note "Not measured". The line
     breaks where readings are missing.
     """
-    figure = make_subplots(
-        rows=1,
-        cols=len(CPT_CHANNELS),
-        shared_yaxes=True,
-        subplot_titles=[title for _, title in CPT_CHANNELS],
-        horizontal_spacing=0.03,
-    )
+    figure = _panels([title for _, title in CPT_CHANNELS])
     depth = readings["depth_m"]
     for column, (name, title) in enumerate(CPT_CHANNELS, start=1):
         values = _numeric(readings[name])
@@ -263,18 +303,7 @@ def cpt_figure(readings: pd.DataFrame) -> go.Figure:
             col=column,
         )
         if not measured:
-            # Plotly names the first axis "x", not "x1".
-            axis = "" if column == 1 else column
-            figure.add_annotation(
-                text="Not measured",
-                xref=f"x{axis} domain",
-                yref=f"y{axis} domain",
-                x=0.5,
-                y=0.5,
-                showarrow=False,
-            )
-    figure.update_yaxes(autorange="reversed", row=1, col=1, title_text="Depth (m)")
-    figure.update_layout(margin={"l": 60, "r": 10, "t": 40, "b": 30}, height=500)
+            _note_on_panel(figure, column, "Not measured")
     return figure
 
 
@@ -319,4 +348,162 @@ def spt_figure(tests: pd.DataFrame) -> go.Figure:
     figure.update_xaxes(title_text="N value")
     figure.update_yaxes(autorange="reversed", title_text="Depth (m)")
     figure.update_layout(margin={"l": 60, "r": 10, "t": 20, "b": 40}, height=500)
+    return figure
+
+
+def velocity_figure(readings: pd.DataFrame, wave_type: str) -> go.Figure:
+    """Plot a velocity profile: velocity against depth, depth downwards.
+
+    ``readings`` is a frame of ``queries.velocity_readings``; ``wave_type`` is
+    ``"S"`` or ``"P"``. The readings of a profile are all of one kind. Readings
+    over an interval are drawn as steps, each velocity holding from the top of
+    its interval to the bottom; the line breaks where one interval does not
+    begin where the one before it ended. Readings at one depth each are joined
+    by straight lines. Where a reading has both a lower and an upper bound,
+    a second trace marks it with a bar from the one to the other, at its depth
+    or at the middle of its interval. A profile without readings has the note
+    "Not given".
+    """
+    top = _numeric(readings["top_depth_m"])
+    bottom = _numeric(readings["bottom_depth_m"])
+    velocity = _numeric(readings["velocity_m_per_s"])
+    over_interval = top.notna() & bottom.notna()
+    if over_interval.any():
+        x, y = [], []
+        for start, end, value in zip(
+            top[over_interval], bottom[over_interval], velocity[over_interval]
+        ):
+            # A missing point breaks the line between two intervals apart.
+            if y and abs(start - y[-1]) > INTERVAL_GAP_M:
+                x.append(None)
+                y.append(None)
+            x += [value, value]
+            y += [start, end]
+        mode = "lines"
+    else:
+        x, y = velocity, _numeric(readings["depth_m"])
+        mode = "lines+markers"
+    figure = go.Figure()
+    figure.add_trace(
+        go.Scatter(
+            x=x,
+            y=y,
+            mode=mode,
+            connectgaps=False,
+            name="Velocity",
+            line={"color": SERIES_COLOURS[0]},
+            marker={"size": 8},
+            hovertemplate="%{x:.0f} m/s at %{y:.2f} m<extra></extra>",
+        )
+    )
+    if velocity.isna().all():
+        _note_on_panel(figure, 1, "Not given")
+    lower = _numeric(readings["lower_bound_m_per_s"])
+    upper = _numeric(readings["upper_bound_m_per_s"])
+    bounded = lower.notna() & upper.notna()
+    if bounded.any():
+        depth = _numeric(readings["depth_m"]).fillna((top + bottom) / 2)
+        value = velocity[bounded]
+        figure.add_trace(
+            go.Scatter(
+                x=value,
+                y=depth[bounded],
+                mode="markers",
+                name="Bounds given by the file",
+                # A thin upright tick, which leaves the marker of the
+                # velocity beneath it in sight.
+                marker={
+                    "symbol": "line-ns-open",
+                    "size": 12,
+                    "line": {"color": SERIES_COLOURS[1], "width": 2},
+                },
+                # A bound on the wrong side of the value gets no bar.
+                error_x={
+                    "type": "data",
+                    "symmetric": False,
+                    "array": (upper[bounded] - value).clip(lower=0),
+                    "arrayminus": (value - lower[bounded]).clip(lower=0),
+                    "color": SERIES_COLOURS[1],
+                },
+                customdata=np.column_stack([lower[bounded], upper[bounded]]),
+                hovertemplate=(
+                    "Bounds given by the file: %{customdata[0]:.0f} to "
+                    "%{customdata[1]:.0f} m/s at %{y:.2f} m<extra></extra>"
+                ),
+            )
+        )
+    # Lines alone get no room at the ends of the axis, where a step at the
+    # least or the greatest velocity would lie on the edge of the plot.
+    known = velocity.dropna()
+    if not known.empty:
+        room = 0.05 * ((known.max() - known.min()) or abs(known.max()) or 1)
+        figure.update_xaxes(
+            autorangeoptions_include=[known.min() - room, known.max() + room]
+        )
+    figure.update_xaxes(title_text=f"{wave_type}-wave velocity (m/s)")
+    figure.update_yaxes(autorange="reversed", title_text="Depth (m)")
+    # The top margin keeps the key clear of Plotly's buttons above it.
+    figure.update_layout(margin={"l": 60, "r": 10, "t": 40, "b": 40}, height=500)
+    return figure
+
+
+# The panels of a dilatometer test, and the columns each one draws.
+DILATOMETER_PANELS = [
+    (
+        "Corrected pressures (kPa)",
+        [("p0_kpa", "p0"), ("p1_kpa", "p1"), ("p2_kpa", "p2")],
+    ),
+    ("Readings (kPa)", [("a_kpa", "A"), ("b_kpa", "B"), ("c_kpa", "C")]),
+]
+
+
+def dilatometer_figure(readings: pd.DataFrame) -> go.Figure:
+    """Plot a dilatometer test: two panels side by side, depth downwards.
+
+    ``readings`` is a frame of ``queries.dilatometer_readings``. The first
+    panel draws the corrected pressures p0, p1 and p2, the second the readings
+    A, B and C they were corrected from; a pressure and its reading share a
+    colour. A column with no value at all gets no trace, and a panel with no
+    such trace has the note "Not given" (and an empty trace, without which
+    Plotly would not draw it). The line breaks where readings are missing.
+    """
+    figure = _panels([title for title, _ in DILATOMETER_PANELS])
+    depth = _numeric(readings["depth_m"])
+    for column, (title, channels) in enumerate(DILATOMETER_PANELS, start=1):
+        drawn = False
+        for (name, label), colour, symbol in zip(
+            channels, SERIES_COLOURS, SERIES_SYMBOLS, strict=True
+        ):
+            values = _numeric(readings[name])
+            if values.isna().all():
+                continue
+            figure.add_trace(
+                go.Scatter(
+                    x=values,
+                    y=depth,
+                    mode="lines+markers",
+                    connectgaps=False,
+                    name=label,
+                    line={"color": colour},
+                    marker={"symbol": symbol, "size": 8},
+                    # The key lists the traces of each panel under its title.
+                    legendgroup=title,
+                    legendgrouptitle_text=title,
+                    hovertemplate=f"{label} = %{{x:.1f}} kPa at %{{y:.2f}} m<extra></extra>",
+                ),
+                row=1,
+                col=column,
+            )
+            drawn = True
+        if not drawn:
+            # Plotly draws no panel that holds no trace, and would then put
+            # the note in the first panel: an empty trace keeps the panel.
+            figure.add_trace(
+                go.Scatter(x=[], y=[], showlegend=False, hoverinfo="skip"),
+                row=1,
+                col=column,
+            )
+            _note_on_panel(figure, column, "Not given")
+    # A click on a name in the key hides that trace alone, not its panel.
+    figure.update_layout(legend={"groupclick": "toggleitem"})
     return figure

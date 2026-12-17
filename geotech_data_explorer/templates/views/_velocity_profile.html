@@ -1,0 +1,19 @@
+<section class="test-section" id="velocity_profile-{{ profile.velocity_profile_id }}">
+    <h2>{{ profile.wave_type }}-wave velocity profile {{ profile.velocity_profile_id }}</h2>
+    <p>File: <code>{{ profile.source_file }}</code></p>
+    {% if profile.sounding_match == "unmatched" %}
+    <p class="caution">{{ unmatched_caution }}</p>
+    {% endif %}
+    <div class="table-scroll">
+    <table>
+        <tr><th>Readings</th><td>{{ profile.reading_count }}</td><th>Depth of each reading</th><td>{{ "an interval" if profile.depth_kind == "interval" else "one depth" }}</td></tr>
+        <tr><th>Minimum depth (m)</th><td>{{ profile.min_depth_m | number }}</td><th>Maximum depth (m)</th><td>{{ profile.max_depth_m | number }}</td></tr>
+        <tr><th>Matched to this record</th><td colspan="3">{{ match_words[profile.sounding_match] }}</td></tr>
+    </table>
+    </div>
+    <p><a href="{{ url_for('records.download_velocity_readings', nzgd_id=record.nzgd_id, velocity_profile_id=profile.velocity_profile_id) }}">Download this profile's readings (CSV)</a></p>
+    {{ profile_plots[profile.velocity_profile_id] | safe }}
+    {% if profile.wave_type == "S" %}
+    <p>This profile was measured. The Vs30 estimates of this site do not use it.</p>
+    {% endif %}
+</section>

@@ -5,7 +5,14 @@ whose text the app must never show (see test_builders.py). This test asks for
 every page and every download of the made-up data and looks for each marker.
 """
 
-from builders import BOREHOLES, CPTS, NEVER_SHOWN, RECORDS
+from builders import (
+    BOREHOLES,
+    CPTS,
+    DILATOMETERS,
+    NEVER_SHOWN,
+    RECORDS,
+    VELOCITY_PROFILES,
+)
 from flask.testing import FlaskClient
 from plotly_escapes import undo_plotly_escapes
 
@@ -16,7 +23,11 @@ SPT_DOWNLOAD = "/record/1002/borehole/30000001/spt_tests.csv"
 
 
 def _addresses() -> list[str]:
-    """Give the map, the help page, every record page and every download."""
+    """Give the map, the help page, every record page and every download.
+
+    The downloads are those of the soundings, the boreholes, the velocity
+    profiles and the dilatometer tests.
+    """
     nzgd_id_of = {record_id: nzgd_id for record_id, nzgd_id, *_ in RECORDS}
     addresses = ["/", "/query_help"]
     addresses += [f"/record/{nzgd_id}" for nzgd_id in nzgd_id_of.values()]
@@ -27,6 +38,14 @@ def _addresses() -> list[str]:
         record = f"/record/{nzgd_id_of[borehole['record_id']]}"
         for download in ("spt_tests.csv", "soil_layers.csv"):
             addresses.append(f"{record}/borehole/{borehole['borehole_id']}/{download}")
+    for profile in VELOCITY_PROFILES:
+        record = f"/record/{nzgd_id_of[profile['record_id']]}"
+        addresses.append(
+            f"{record}/velocity_profile/{profile['velocity_profile_id']}/readings.csv"
+        )
+    for test in DILATOMETERS:
+        record = f"/record/{nzgd_id_of[test['record_id']]}"
+        addresses.append(f"{record}/dilatometer/{test['dilatometer_id']}/readings.csv")
     return addresses
 
 

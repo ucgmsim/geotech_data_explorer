@@ -301,3 +301,11 @@ form {
 .no-estimate td {
     color: #6c757d;
 }
+
+/* A warning on a test of the record page: a note with a border of its own. */
+.caution {
+    padding: 5px 10px;
+    background-color: #fff8e5;
+    border-radius: 4px;
+    border-left: 4px solid #b26a00;
+}

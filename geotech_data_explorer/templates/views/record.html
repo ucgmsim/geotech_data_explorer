@@ -20,13 +20,19 @@
     </table>
     </div>
     <p>The times the record was created and changed on NZGD are not investigation dates.</p>
-    {% if soundings or boreholes %}
+    {% if soundings or boreholes or velocity_profiles or dilatometers %}
     <ul class="test-links">
         {% for sounding in soundings %}
         <li><a href="#cpt-{{ sounding.cpt_id }}">Sounding {{ sounding.cpt_id }}</a></li>
         {% endfor %}
         {% for borehole in boreholes %}
         <li><a href="#borehole-{{ borehole.borehole_id }}">Borehole {{ borehole.borehole_id }}</a></li>
+        {% endfor %}
+        {% for profile in velocity_profiles %}
+        <li><a href="#velocity_profile-{{ profile.velocity_profile_id }}">{{ profile.wave_type }}-wave velocity profile {{ profile.velocity_profile_id }}</a></li>
+        {% endfor %}
+        {% for dilatometer in dilatometers %}
+        <li><a href="#dilatometer-{{ dilatometer.dilatometer_id }}">Dilatometer test {{ dilatometer.dilatometer_id }}</a></li>
         {% endfor %}
     </ul>
     {% for sounding in soundings %}
@@ -35,8 +41,14 @@
     {% for borehole in boreholes %}
     {% include "views/_borehole.html" %}
     {% endfor %}
+    {% for profile in velocity_profiles %}
+    {% include "views/_velocity_profile.html" %}
+    {% endfor %}
+    {% for dilatometer in dilatometers %}
+    {% include "views/_dilatometer.html" %}
+    {% endfor %}
     {% else %}
-    <p>No soundings or boreholes are stored for this record. Other kinds of test (velocity profiles, dilatometer tests) are not shown yet.</p>
+    <p>No tests are stored for this record.</p>
     {% endif %}
 </div>
 {% endblock %}

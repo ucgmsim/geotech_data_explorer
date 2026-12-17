@@ -5,7 +5,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 from flask.testing import FlaskClient
-from visible_text import printed_missing_words
+from visible_text import printed_missing_words, visible_text
 
 from geotech_data_explorer import records
 
@@ -71,13 +71,23 @@ def test_a_number_not_written_as_an_id_is_not_found(client: FlaskClient, path: s
     assert client.get(path).status_code == 404
 
 
-def test_a_record_of_another_kind_has_a_page(client: FlaskClient):
+def test_a_record_with_no_test_at_all_says_so(client: FlaskClient, data_dir: Path):
+    with sqlite3.connect(data_dir / "curated.db") as conn:
+        for table, test in (
+            ("velocity_reading", "velocity_profile"),
+            ("velocity_profile", "velocity_profile"),
+            ("dilatometer_reading", "dilatometer"),
+            ("dilatometer", "dilatometer"),
+        ):
+            conn.execute(
+                f"DELETE FROM {table} WHERE {test}_id IN "
+                f"(SELECT {test}_id FROM {test} WHERE record_id = 10000007)"
+            )
     response = client.get("/record/1007")
     assert response.status_code == 200
-    assert (
-        "No soundings or boreholes are stored for this record. Other kinds of test "
-        "(velocity profiles, dilatometer tests) are not shown yet."
-    ) in response.get_data(as_text=True)
+    text = response.get_data(as_text=True)
+    assert "No tests are stored for this record." in text
+    assert 'class="test-links"' not in text
 
 
 # Carried over from the tests of the old app, which checked the filter through its pages.
@@ -111,7 +121,7 @@ def test_each_sounding_has_a_section(client: FlaskClient):
         'href="#cpt-20000002"',
     ):
         assert shown in text, shown
-    assert "No soundings or boreholes are stored for this record." not in text
+    assert "No tests are stored for this record." not in text
 
 
 def test_a_sounding_without_pore_pressure_is_drawn(client: FlaskClient):
@@ -148,7 +158,7 @@ def test_a_borehole_has_a_section(client: FlaskClient):
         "2.000",
     ):
         assert shown in text, shown
-    assert "No soundings or boreholes are stored for this record." not in text
+    assert "No tests are stored for this record." not in text
 
 
 def test_a_refused_test_is_shown_as_refused(client: FlaskClient):
@@ -210,7 +220,9 @@ def test_the_row_of_a_refused_test_has_its_words_and_no_n_value(client: FlaskCli
 def _section(text: str, anchor: str) -> str:
     """The text of one test's section: from its anchor to the next test's anchor."""
     start = text.index(f'id="{anchor}"')
-    following = re.search(r'id="(?:cpt|borehole)-\d+"', text[start + 1 :])
+    following = re.search(
+        r'id="(?:cpt|borehole|velocity_profile|dilatometer)-\d+"', text[start + 1 :]
+    )
     return text[start : start + 1 + following.start()] if following else text[start:]
 
 
@@ -290,3 +302,164 @@ def test_a_table_is_shown_with_none_for_every_missing_value():
     }
     assert rows[1] == {"a": None, "b": None, "c": None, "d": "y", "e": None}
     assert str(rows[0]["b"]) == "3"
+
+
+def test_a_velocity_profile_has_a_section(client: FlaskClient):
+    text = client.get("/record/1001").get_data(as_text=True)
+    for shown in (
+        'id="velocity_profile-40000001"',
+        "S-wave velocity profile 40000001",
+        'id="velocity_profile-40000001-plot"',
+        'href="/record/1001/velocity_profile/40000001/readings.csv"',
+        'href="#velocity_profile-40000001"',
+    ):
+        assert shown in text, shown
+    section = visible_text(_section(text, "velocity_profile-40000001"))
+    for shown in (
+        "CPT_1001_a.xlsx",
+        "Depth of each reading an interval",
+        "Minimum depth (m) 0.00",
+        "Maximum depth (m) 15.00",
+        "Matched to this record its name agrees with the investigation's name",
+        "This profile was measured. The Vs30 estimates of this site do not use it.",
+    ):
+        assert shown in " ".join(section.split()), shown
+    assert "may belong to another investigation" not in section
+
+
+CAUTION = (
+    "Its file holds other tests too, and does not say which is this "
+    "investigation's. This one may belong to another investigation."
+)
+
+
+def test_the_velocity_profiles_and_dilatometer_tests_of_a_record(
+    client: FlaskClient,
+):
+    text = client.get("/record/1007").get_data(as_text=True)
+    for shown in (
+        'id="velocity_profile-40000002"',
+        'id="velocity_profile-40000003"',
+        'id="dilatometer-50000001"',
+        'id="dilatometer-50000002"',
+        'id="dilatometer-50000001-plot"',
+        "S-wave velocity profile 40000002",
+        "P-wave velocity profile 40000003",
+        "Dilatometer test 50000001",
+        "Dilatometer test 50000002",
+        "DMT_1007 &lt;b&gt;.xlsx",
+        "1.20 (measured)",
+        'href="/record/1007/dilatometer/50000001/readings.csv"',
+        'href="#dilatometer-50000002"',
+    ):
+        assert shown in text, shown
+    assert "DMT_1007 <b>.xlsx" not in text
+    assert visible_text(text).count(CAUTION) == 2
+    for anchor, cautioned in (
+        ("velocity_profile-40000002", False),
+        ("velocity_profile-40000003", True),
+        ("dilatometer-50000001", False),
+        ("dilatometer-50000002", True),
+    ):
+        section = visible_text(_section(text, anchor))
+        assert (CAUTION in section) == cautioned, anchor
+        if cautioned:
+            assert '<p class="caution">' in _section(text, anchor)
+            assert section.index(CAUTION) < section.index("Readings"), anchor
+    assert printed_missing_words(text) == []
+
+
+def test_a_profile_of_p_waves_does_not_speak_of_vs30(client: FlaskClient):
+    text = client.get("/record/1007").get_data(as_text=True)
+    assert "The Vs30 estimates of this site do not use it." in _section(
+        text, "velocity_profile-40000002"
+    )
+    assert "Vs30" not in _section(text, "velocity_profile-40000003")
+
+
+def _rows(section: str) -> str:
+    """The text of a section's table, one space between words."""
+    return " ".join(visible_text(section).split())
+
+
+def test_the_table_of_each_kind_of_test(client: FlaskClient):
+    text = client.get("/record/1007").get_data(as_text=True)
+    assert (
+        "Readings 3 Depth of each reading one depth "
+        "Minimum depth (m) 1.00 Maximum depth (m) 3.00 "
+        "Matched to this record it is the only one in its file"
+    ) in _rows(_section(text, "velocity_profile-40000002"))
+    assert "Matched to this record not known" in _rows(
+        _section(text, "velocity_profile-40000003")
+    )
+    assert (
+        "Readings 2 "
+        "Minimum depth (m) 1.00 Maximum depth (m) 2.00 "
+        "Membrane calibration A (kPa) 15.00 Membrane calibration B (kPa) 40.00 "
+        "Measured groundwater depth (m) 1.20 (measured) "
+        "Assumed groundwater depth (m) Not available "
+        "Pre-drill depth (m) 0.50 Collapse depth (m) Not available "
+        "Matched to this record it is the only one in its file"
+    ) in _rows(_section(text, "dilatometer-50000001"))
+    assert "Matched to this record not known" in _rows(
+        _section(text, "dilatometer-50000002")
+    )
+
+
+def test_the_tests_come_in_the_order_of_their_kind(client: FlaskClient, data_dir: Path):
+    # Record 1002 is given a velocity profile and a dilatometer test beside its
+    # boreholes.
+    with sqlite3.connect(data_dir / "curated.db") as conn:
+        conn.execute(
+            "UPDATE velocity_profile SET record_id = 10000002 "
+            "WHERE velocity_profile_id = 40000002"
+        )
+        conn.execute(
+            "UPDATE dilatometer SET record_id = 10000002 WHERE dilatometer_id = 50000001"
+        )
+    for nzgd_id, anchors in (
+        (
+            1001,
+            ["cpt-20000001", "cpt-20000002", "velocity_profile-40000001"],
+        ),
+        (
+            1002,
+            [
+                "borehole-30000001",
+                "velocity_profile-40000002",
+                "dilatometer-50000001",
+            ],
+        ),
+        (
+            1007,
+            [
+                "velocity_profile-40000003",
+                "dilatometer-50000002",
+            ],
+        ),
+    ):
+        text = client.get(f"/record/{nzgd_id}").get_data(as_text=True)
+        sections = [text.index(f'id="{anchor}"') for anchor in anchors]
+        links = [text.index(f'href="#{anchor}"') for anchor in anchors]
+        assert sections == sorted(sections), nzgd_id
+        assert links == sorted(links), nzgd_id
+        assert max(links) < min(sections), nzgd_id
+
+
+def test_a_test_without_readings_still_has_its_section(
+    client: FlaskClient, data_dir: Path
+):
+    with sqlite3.connect(data_dir / "curated.db") as conn:
+        conn.execute(
+            "DELETE FROM velocity_reading WHERE velocity_profile_id = 40000003"
+        )
+        conn.execute("DELETE FROM dilatometer_reading WHERE dilatometer_id = 50000002")
+    response = client.get("/record/1007")
+    assert response.status_code == 200
+    text = response.get_data(as_text=True)
+    for anchor in ("velocity_profile-40000003", "dilatometer-50000002"):
+        section = _section(text, anchor)
+        assert f'id="{anchor}-plot"' in section, anchor
+        assert "Readings 0 " in _rows(section), anchor
+        assert "Minimum depth (m) Not available" in _rows(section), anchor
+    assert printed_missing_words(text) == []

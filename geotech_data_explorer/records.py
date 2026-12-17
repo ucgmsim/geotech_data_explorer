@@ -5,6 +5,7 @@ import sqlite3
 import flask
 import numpy as np
 import pandas as pd
+import plotly.graph_objects as go
 
 from . import data, plotting, queries
 
@@ -20,6 +21,19 @@ _SHOWN_SPT_COLUMNS = [
 
 # A spreadsheet runs a cell that begins with one of these as a formula.
 _FORMULA_STARTS = ("=", "+", "-", "@", "\t", "\r")
+
+# How a velocity profile or a dilatometer test was found to belong to its
+# record (its column sounding_match), as the record page says it.
+_MATCH_WORDS = {
+    "matched": "its name agrees with the investigation's name",
+    "only": "it is the only one in its file",
+    "unmatched": "not known",
+}
+# Shown above the table of a test that is not known to belong to its record.
+_UNMATCHED_CAUTION = (
+    "Its file holds other tests too, and does not say which is this "
+    "investigation's. This one may belong to another investigation."
+)
 
 
 @bp.app_template_filter("number")
@@ -72,6 +86,16 @@ def _vs30_part(
     }
 
 
+def _plot_html(figure: go.Figure, div_id: str) -> str:
+    """Give the HTML of a figure of the record page, in an element of that id."""
+    return figure.to_html(
+        full_html=False,
+        include_plotlyjs=False,
+        div_id=div_id,
+        config={"responsive": True},
+    )
+
+
 @bp.route("/record/<id:nzgd_id>")
 def record_page(nzgd_id: int):
     """Show the details of one record.
@@ -96,11 +120,9 @@ def record_page(nzgd_id: int):
             np.nan if westerhoff is None else westerhoff
         )
         plots = {
-            cpt_id: plotting.cpt_figure(queries.cpt_readings(conn, cpt_id)).to_html(
-                full_html=False,
-                include_plotlyjs=False,
-                div_id=f"cpt-{cpt_id}-plot",
-                config={"responsive": True},
+            cpt_id: _plot_html(
+                plotting.cpt_figure(queries.cpt_readings(conn, cpt_id)),
+                f"cpt-{cpt_id}-plot",
             )
             for cpt_id in map(int, soundings["cpt_id"])
         }
@@ -119,13 +141,34 @@ def record_page(nzgd_id: int):
                 "tests": shown_rows(tests[_SHOWN_SPT_COLUMNS]),
                 "layers": shown_rows(queries.soil_layers(conn, borehole_id)),
                 "vs30": _vs30_part(conn, "borehole", borehole_id, foster),
-                "plot": plotting.spt_figure(tests).to_html(
-                    full_html=False,
-                    include_plotlyjs=False,
-                    div_id=f"borehole-{borehole_id}-plot",
-                    config={"responsive": True},
+                "plot": _plot_html(
+                    plotting.spt_figure(tests), f"borehole-{borehole_id}-plot"
                 ),
             }
+        profiles = queries.velocity_profiles(conn, record["record_id"])
+        profile_plots = {
+            profile_id: _plot_html(
+                plotting.velocity_figure(
+                    queries.velocity_readings(conn, profile_id), wave_type
+                ),
+                f"velocity_profile-{profile_id}-plot",
+            )
+            for profile_id, wave_type in zip(
+                map(int, profiles["velocity_profile_id"]),
+                profiles["wave_type"],
+                strict=True,
+            )
+        }
+        dilatometers = queries.dilatometers(conn, record["record_id"])
+        dilatometer_plots = {
+            dilatometer_id: _plot_html(
+                plotting.dilatometer_figure(
+                    queries.dilatometer_readings(conn, dilatometer_id)
+                ),
+                f"dilatometer-{dilatometer_id}-plot",
+            )
+            for dilatometer_id in map(int, dilatometers["dilatometer_id"])
+        }
     return flask.render_template(
         "views/record.html",
         record=record,
@@ -134,6 +177,12 @@ def record_page(nzgd_id: int):
         sounding_vs30=sounding_vs30,
         boreholes=shown_rows(boreholes),
         borehole_parts=borehole_parts,
+        velocity_profiles=shown_rows(profiles),
+        profile_plots=profile_plots,
+        dilatometers=shown_rows(dilatometers),
+        dilatometer_plots=dilatometer_plots,
+        match_words=_MATCH_WORDS,
+        unmatched_caution=_UNMATCHED_CAUTION,
     )
 
 
@@ -269,4 +318,60 @@ def download_soil_layers(nzgd_id: int, borehole_id: int):
         {"nzgd_id": nzgd_id, "borehole_id": borehole_id},
         ["soil_source_file", "soil_types"],
         f"{record['record_name']}_borehole_{borehole_id}_soil_layers.csv",
+    )
+
+
+def _test_row(tests: pd.DataFrame, id_column: str, test_id: int) -> pd.Series:
+    """Give the row of a test of the record, or answer 404.
+
+    ``tests`` holds the record's tests of one kind; ``id_column`` names the
+    column of their ids.
+    """
+    held = tests[tests[id_column] == test_id]
+    if held.empty:
+        flask.abort(404)
+    return held.iloc[0]
+
+
+@bp.route("/record/<id:nzgd_id>/velocity_profile/<id:velocity_profile_id>/readings.csv")
+def download_velocity_readings(nzgd_id: int, velocity_profile_id: int):
+    """Download the readings of one velocity profile."""
+    with data.open_data() as conn:
+        record = _downloadable_record(conn, nzgd_id)
+        profile = _test_row(
+            queries.velocity_profiles(conn, record["record_id"]),
+            "velocity_profile_id",
+            velocity_profile_id,
+        )
+        readings = queries.velocity_readings(conn, velocity_profile_id)
+    # How the profile was matched travels with its readings.
+    for position, column in enumerate(["source_file", "wave_type", "sounding_match"]):
+        readings.insert(position, column, profile[column])
+    return _csv_response(
+        readings,
+        {"nzgd_id": nzgd_id, "velocity_profile_id": velocity_profile_id},
+        ["source_file"],
+        f"{record['record_name']}_velocity_profile_{velocity_profile_id}_readings.csv",
+    )
+
+
+@bp.route("/record/<id:nzgd_id>/dilatometer/<id:dilatometer_id>/readings.csv")
+def download_dilatometer_readings(nzgd_id: int, dilatometer_id: int):
+    """Download the readings of one dilatometer test."""
+    with data.open_data() as conn:
+        record = _downloadable_record(conn, nzgd_id)
+        test = _test_row(
+            queries.dilatometers(conn, record["record_id"]),
+            "dilatometer_id",
+            dilatometer_id,
+        )
+        readings = queries.dilatometer_readings(conn, dilatometer_id)
+    # How the test was matched travels with its readings.
+    for position, column in enumerate(["source_file", "sounding_match"]):
+        readings.insert(position, column, test[column])
+    return _csv_response(
+        readings,
+        {"nzgd_id": nzgd_id, "dilatometer_id": dilatometer_id},
+        ["source_file"],
+        f"{record['record_name']}_dilatometer_{dilatometer_id}_readings.csv",
     )

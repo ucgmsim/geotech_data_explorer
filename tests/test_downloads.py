@@ -71,6 +71,16 @@ def test_a_borehole_without_tests_gives_the_header_alone(client: FlaskClient):
         "/record/1001/cpt/020000001/readings.csv",  # a leading zero
         "/record/1001/borehole/30000001/soil_layers.csv",
         "/record/1002/borehole/30000002/soil_layers.csv",
+        # a velocity profile and a dilatometer test of another record
+        "/record/1001/velocity_profile/40000002/readings.csv",
+        "/record/1001/dilatometer/50000001/readings.csv",
+        "/record/1007/velocity_profile/40009999/readings.csv",
+        "/record/1007/dilatometer/50009999/readings.csv",
+        "/record/9999/velocity_profile/40000001/readings.csv",
+        "/record/9999/dilatometer/50000001/readings.csv",
+        # a merged record
+        "/record/1005/velocity_profile/40000001/readings.csv",
+        "/record/1005/dilatometer/50000001/readings.csv",
     ],
 )
 def test_a_test_of_another_record_is_not_found(client: FlaskClient, path: str):
@@ -107,3 +117,75 @@ def test_a_negative_number_is_not_quoted(client: FlaskClient, data_dir: Path):
         conn.execute("UPDATE cpt_reading SET fs_mpa = -1.5 WHERE cpt_id = 20000001")
     rows = lines(client.get("/record/1001/cpt/20000001/readings.csv"))
     assert ",-1.5," in rows[1] and "'" not in rows[1]
+
+
+def test_the_readings_of_a_velocity_profile(client: FlaskClient):
+    response = client.get("/record/1001/velocity_profile/40000001/readings.csv")
+    assert response.status_code == 200 and response.mimetype == "text/csv"
+    assert "filename=CPT_1001_velocity_profile_40000001_readings.csv" in (
+        response.headers["Content-Disposition"].replace('"', "")
+    )
+    assert lines(response) == [
+        (
+            "nzgd_id,velocity_profile_id,source_file,wave_type,sounding_match,"
+            "top_depth_m,bottom_depth_m,depth_m,velocity_m_per_s,"
+            "lower_bound_m_per_s,upper_bound_m_per_s"
+        ),
+        "1001,40000001,CPT_1001_a.xlsx,S,matched,0.0,5.0,,150.0,,",
+        "1001,40000001,CPT_1001_a.xlsx,S,matched,5.0,10.0,,200.0,,",
+        "1001,40000001,CPT_1001_a.xlsx,S,matched,12.0,15.0,,260.0,,",
+    ]
+    rows = lines(client.get("/record/1007/velocity_profile/40000002/readings.csv"))
+    assert rows[1] == "1007,40000002,DMT_1007.xlsx,S,only,,,1.0,120.0,110.0,135.0"
+
+
+def test_the_readings_of_a_dilatometer_test(client: FlaskClient):
+    response = client.get("/record/1007/dilatometer/50000001/readings.csv")
+    assert response.status_code == 200 and response.mimetype == "text/csv"
+    assert "filename=DMT_1007_dilatometer_50000001_readings.csv" in (
+        response.headers["Content-Disposition"].replace('"', "")
+    )
+    assert lines(response) == [
+        (
+            "nzgd_id,dilatometer_id,source_file,sounding_match,depth_m,"
+            "a_kpa,b_kpa,c_kpa,p0_kpa,p1_kpa,p2_kpa"
+        ),
+        "1007,50000001,DMT_1007.xlsx,only,1.0,100.0,200.0,,105.0,190.0,",
+        "1007,50000001,DMT_1007.xlsx,only,2.0,120.0,240.0,,126.0,,",
+    ]
+
+
+def test_a_test_without_readings_gives_the_header_alone(
+    client: FlaskClient, data_dir: Path
+):
+    with sqlite3.connect(data_dir / "curated.db") as conn:
+        conn.execute(
+            "DELETE FROM velocity_reading WHERE velocity_profile_id = 40000003"
+        )
+        conn.execute("DELETE FROM dilatometer_reading WHERE dilatometer_id = 50000002")
+    for path in (
+        "/record/1007/velocity_profile/40000003/readings.csv",
+        "/record/1007/dilatometer/50000002/readings.csv",
+    ):
+        response = client.get(path)
+        assert response.status_code == 200, path
+        assert len(lines(response)) == 1, path
+        assert lines(response)[0].startswith("nzgd_id,"), path
+
+
+def test_the_file_name_of_a_velocity_profile_is_quoted_against_formulas(
+    client: FlaskClient, data_dir: Path
+):
+    with sqlite3.connect(data_dir / "curated.db") as conn:
+        conn.execute(
+            "UPDATE velocity_profile SET source_file = '=1+1.xlsx' "
+            "WHERE velocity_profile_id = 40000002"
+        )
+        conn.execute(
+            "UPDATE dilatometer SET source_file = '@x.xlsx' "
+            "WHERE dilatometer_id = 50000001"
+        )
+    rows = lines(client.get("/record/1007/velocity_profile/40000002/readings.csv"))
+    assert rows[1].startswith("1007,40000002,'=1+1.xlsx,")
+    rows = lines(client.get("/record/1007/dilatometer/50000001/readings.csv"))
+    assert rows[1].startswith("1007,50000001,'@x.xlsx,")
