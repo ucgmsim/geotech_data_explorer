@@ -347,7 +347,8 @@ def spt_figure(tests: pd.DataFrame) -> go.Figure:
         )
     figure.update_xaxes(title_text="N value")
     figure.update_yaxes(autorange="reversed", title_text="Depth (m)")
-    figure.update_layout(margin={"l": 60, "r": 10, "t": 20, "b": 40}, height=500)
+    # The top margin keeps the key clear of Plotly's buttons above it.
+    figure.update_layout(margin={"l": 60, "r": 10, "t": 40, "b": 40}, height=500)
     return figure
 
 

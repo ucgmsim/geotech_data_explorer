@@ -180,6 +180,14 @@ def test_the_spt_figure_is_made_for_every_shape_of_tests(data_dir: Path):
     assert plotting.spt_figure(empty).data == ()
 
 
+def test_the_key_of_the_spt_tests_is_clear_of_plotlys_buttons(data_dir: Path):
+    # The key lies at the top right, where Plotly puts its buttons over the
+    # figure; the top margin of the velocity profile's figure leaves it room.
+    with data.open_data(data_dir) as conn:
+        figure = plotting.spt_figure(queries.spt_tests(conn, 30000001))
+    assert figure.layout.margin.t >= 40
+
+
 def test_the_words_of_a_refusal_are_escaped_in_the_hover_text():
     tests = pd.DataFrame(
         {"depth_m": [1.0], "n_value": [pd.NA], "refusal": ["<b>x</b>"]}
