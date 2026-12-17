@@ -2,6 +2,7 @@ import sqlite3
 from pathlib import Path
 
 import pytest
+from builders import give_cautions_of_improved_ground
 from flask.testing import FlaskClient
 from werkzeug.test import TestResponse
 
@@ -128,15 +129,20 @@ def test_the_readings_of_a_velocity_profile(client: FlaskClient):
     assert lines(response) == [
         (
             "nzgd_id,velocity_profile_id,source_file,wave_type,sounding_match,"
-            "top_depth_m,bottom_depth_m,depth_m,velocity_m_per_s,"
+            "caution,top_depth_m,bottom_depth_m,depth_m,velocity_m_per_s,"
             "lower_bound_m_per_s,upper_bound_m_per_s"
         ),
-        "1001,40000001,CPT_1001_a.xlsx,S,matched,0.0,5.0,,150.0,,",
-        "1001,40000001,CPT_1001_a.xlsx,S,matched,5.0,10.0,,200.0,,",
-        "1001,40000001,CPT_1001_a.xlsx,S,matched,12.0,15.0,,260.0,,",
+        "1001,40000001,CPT_1001_a.xlsx,S,matched,,0.0,5.0,,150.0,,",
+        "1001,40000001,CPT_1001_a.xlsx,S,matched,,5.0,10.0,,200.0,,",
+        "1001,40000001,CPT_1001_a.xlsx,S,matched,,12.0,15.0,,260.0,,",
     ]
     rows = lines(client.get("/record/1007/velocity_profile/40000002/readings.csv"))
-    assert rows[1] == "1007,40000002,DMT_1007.xlsx,S,only,,,1.0,120.0,110.0,135.0"
+    assert rows[1] == "1007,40000002,DMT_1007.xlsx,S,only,,,,1.0,120.0,110.0,135.0"
+    rows = lines(client.get("/record/1007/velocity_profile/40000003/readings.csv"))
+    assert rows[1].startswith(
+        "1007,40000003,DMT_1007 <b>.xlsx,P,unmatched,"
+        "may belong to another investigation,,,1.0,"
+    )
 
 
 def test_the_readings_of_a_dilatometer_test(client: FlaskClient):
@@ -147,12 +153,17 @@ def test_the_readings_of_a_dilatometer_test(client: FlaskClient):
     )
     assert lines(response) == [
         (
-            "nzgd_id,dilatometer_id,source_file,sounding_match,depth_m,"
+            "nzgd_id,dilatometer_id,source_file,sounding_match,caution,depth_m,"
             "a_kpa,b_kpa,c_kpa,p0_kpa,p1_kpa,p2_kpa"
         ),
-        "1007,50000001,DMT_1007.xlsx,only,1.0,100.0,200.0,,105.0,190.0,",
-        "1007,50000001,DMT_1007.xlsx,only,2.0,120.0,240.0,,126.0,,",
+        "1007,50000001,DMT_1007.xlsx,only,,1.0,100.0,200.0,,105.0,190.0,",
+        "1007,50000001,DMT_1007.xlsx,only,,2.0,120.0,240.0,,126.0,,",
     ]
+    rows = lines(client.get("/record/1007/dilatometer/50000002/readings.csv"))
+    assert rows[1] == (
+        "1007,50000002,DMT_1007_b.xlsx,unmatched,"
+        "may belong to another investigation,1.5,,,,80.0,150.0,"
+    )
 
 
 def test_a_test_without_readings_gives_the_header_alone(
@@ -189,3 +200,38 @@ def test_the_file_name_of_a_velocity_profile_is_quoted_against_formulas(
     assert rows[1].startswith("1007,40000002,'=1+1.xlsx,")
     rows = lines(client.get("/record/1007/dilatometer/50000001/readings.csv"))
     assert rows[1].startswith("1007,50000001,'@x.xlsx,")
+
+
+@pytest.mark.parametrize(
+    ("path", "caution"),
+    [
+        (
+            "/record/1002/velocity_profile/40000001/readings.csv",
+            "matched,may be of improved ground,",
+        ),
+        (
+            "/record/1007/velocity_profile/40000002/readings.csv",
+            "only,may be of improved ground,",
+        ),
+        (
+            "/record/1006/velocity_profile/40000003/readings.csv",
+            "unmatched,may be of improved ground; may belong to another investigation,",
+        ),
+        (
+            "/record/1007/dilatometer/50000001/readings.csv",
+            "only,may be of improved ground,",
+        ),
+        (
+            "/record/1007/dilatometer/50000002/readings.csv",
+            "unmatched,may belong to another investigation,",
+        ),
+    ],
+)
+def test_the_caution_of_a_test_travels_with_its_readings(
+    client: FlaskClient, data_dir: Path, path: str, caution: str
+):
+    give_cautions_of_improved_ground(data_dir)
+    header, *rows = lines(client.get(path))
+    assert ",sounding_match,caution," in header
+    assert rows and all(caution in row for row in rows), rows
+    assert all("HIDDENVSCOMMENT" not in row for row in rows)

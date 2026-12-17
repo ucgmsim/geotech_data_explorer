@@ -91,7 +91,9 @@ def _other_layer(
     """Draw the tests of one kind of ``OTHER_LAYERS`` as one layer of the map.
 
     The hover text gives the record, what the test is, its file, its maximum
-    depth and its number of readings.
+    depth and its number of readings, and ends with the test's caution where
+    it has one. The caution is fixed words of the app; the names from the
+    databases are escaped.
     """
     custom_data = pd.DataFrame(
         {
@@ -105,6 +107,9 @@ def _other_layer(
             "source": tests["source_file"].fillna("").map(escape),
             "depth": _formatted(tests["max_depth_m"], unit=" m"),
             "readings": tests["reading_count"].astype(str),
+            "caution": tests["caution"].map(
+                lambda caution: f"<br>Caution: {caution}" if caution else ""
+            ),
         }
     )
     return go.Scattermap(
@@ -119,7 +124,7 @@ def _other_layer(
         hovertemplate=(
             "<b>%{hovertext}</b><br>%{customdata[1]}<br>%{customdata[2]}"
             "<br>Maximum depth: %{customdata[3]}"
-            "<br>Readings: %{customdata[4]}<extra></extra>"
+            "<br>Readings: %{customdata[4]}%{customdata[5]}<extra></extra>"
         ),
     )
 
@@ -135,10 +140,11 @@ def map_figure(
 
     ``tests`` is a frame of ``queries.map_tests`` and ``others`` a frame of
     ``queries.other_tests``, each with a column ``test_url``, the link that a
-    click on the test's marker opens. The soundings and boreholes of ``tests``
-    are coloured by ``colour_by``; the velocity profiles and dilatometer tests
-    of ``others`` are drawn as the layers of ``OTHER_LAYERS``, and a kind
-    without a test gets no layer. ``correlations`` gives the correlation
+    click on the test's marker opens; ``others`` also has the column
+    ``caution`` of ``queries.other_test_cautions``. The soundings and boreholes
+    of ``tests`` are coloured by ``colour_by``; the velocity profiles and
+    dilatometer tests of ``others`` are drawn as the layers of
+    ``OTHER_LAYERS``, and a kind without a test gets no layer. ``correlations`` gives the correlation
     chosen for each kind of test, ``"cpt"`` and ``"borehole"``; the hover text
     names it beside the Vs30 method.
 

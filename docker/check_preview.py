@@ -64,12 +64,13 @@ SOIL_LAYERS_HEADER = (
     "soil_types,thickness_m"
 )
 VELOCITY_READINGS_HEADER = (
-    "nzgd_id,velocity_profile_id,source_file,wave_type,sounding_match,top_depth_m,"
-    "bottom_depth_m,depth_m,velocity_m_per_s,lower_bound_m_per_s,upper_bound_m_per_s"
+    "nzgd_id,velocity_profile_id,source_file,wave_type,sounding_match,caution,"
+    "top_depth_m,bottom_depth_m,depth_m,velocity_m_per_s,lower_bound_m_per_s,"
+    "upper_bound_m_per_s"
 )
 DILATOMETER_READINGS_HEADER = (
-    "nzgd_id,dilatometer_id,source_file,sounding_match,depth_m,a_kpa,b_kpa,c_kpa,"
-    "p0_kpa,p1_kpa,p2_kpa"
+    "nzgd_id,dilatometer_id,source_file,sounding_match,caution,depth_m,a_kpa,b_kpa,"
+    "c_kpa,p0_kpa,p1_kpa,p2_kpa"
 )
 
 PROXIED_HEADERS = {f"X-Preview-Proxied-Header-{i}": "x" * 1000 for i in range(6)}

@@ -177,6 +177,7 @@ def index():
         # estimate: a frame of their own, so that the counts and the histogram
         # of the soundings and boreholes stay as they are.
         others = queries.other_tests(conn)
+        cautions = queries.other_test_cautions(conn)
     error = None
     try:
         frame = filters.filter_tests(frame, query)
@@ -190,6 +191,9 @@ def index():
     unavailable_tests = matching_tests - available_tests
     frame = _with_availability(frame, availability)
     others = _with_availability(others, availability)
+    # The caution of each test, for its hover text, is joined after the
+    # filter: it is not a field of the map.
+    others = others.merge(cautions, on=["test_kind", "test_id"], how="left")
     frame["test_url"] = _test_urls(frame)
     others["test_url"] = _test_urls(others)
     stations = load_geonet_stations()

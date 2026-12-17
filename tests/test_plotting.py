@@ -9,6 +9,7 @@ from pathlib import Path
 import pandas as pd
 import plotly.graph_objects as go
 import pytest
+from builders import give_cautions_of_improved_ground
 
 from geotech_data_explorer import data, plotting, queries
 
@@ -23,13 +24,20 @@ def map_frame(data_dir: Path) -> pd.DataFrame:
     return frame
 
 
-@pytest.fixture
-def other_frame(data_dir: Path) -> pd.DataFrame:
-    """The velocity profiles and dilatometer tests, each with an address of its own."""
+def _others(data_dir: Path) -> pd.DataFrame:
+    """The velocity profiles and dilatometer tests with their cautions, as the
+    map page joins them, each with an address of its own."""
     with data.open_data(data_dir) as conn:
-        frame = queries.other_tests(conn)
+        frame = queries.other_tests(conn).merge(
+            queries.other_test_cautions(conn), on=["test_kind", "test_id"], how="left"
+        )
     frame["test_url"] = [f"/test/{test_id}" for test_id in frame["test_id"]]
     return frame
+
+
+@pytest.fixture
+def other_frame(data_dir: Path) -> pd.DataFrame:
+    return _others(data_dir)
 
 
 @pytest.fixture
@@ -193,22 +201,27 @@ def test_the_hover_text_of_a_velocity_profile_and_a_dilatometer_test(
         map_frame, "vs30", STATIONS, CORRELATIONS, other_frame
     )
     hover = _hover(figure)
-    # The address of the test, what it is, its file, its maximum depth and
-    # its number of readings.
+    # The address of the test, what it is, its file, its maximum depth, its
+    # number of readings and its caution, if it has one.
     assert hover["S-wave velocity profile 40000001"] == [
         "/test/40000001",
         "S-wave velocity profile 40000001",
         "CPT_1001_a.xlsx",
         "15.00 m",
         "3",
+        "",
     ]
     assert hover["P-wave velocity profile 40000003"][2] == "DMT_1007 &lt;b&gt;.xlsx"
+    assert hover["P-wave velocity profile 40000003"][5] == (
+        "<br>Caution: may belong to another investigation"
+    )
     assert hover["Dilatometer test 50000001"] == [
         "/test/50000001",
         "Dilatometer test 50000001",
         "DMT_1007.xlsx",
         "2.00 m",
         "2",
+        "",
     ]
     dilatometers, profiles = figure.data[-2:]
     assert list(profiles.hovertext) == ["CPT_1001", "DMT_1007", "DMT_1007"]
@@ -217,8 +230,35 @@ def test_the_hover_text_of_a_velocity_profile_and_a_dilatometer_test(
         assert trace.hovertemplate == (
             "<b>%{hovertext}</b><br>%{customdata[1]}<br>%{customdata[2]}"
             "<br>Maximum depth: %{customdata[3]}"
-            "<br>Readings: %{customdata[4]}<extra></extra>"
+            "<br>Readings: %{customdata[4]}%{customdata[5]}<extra></extra>"
         )
+
+
+def test_the_hover_text_ends_with_the_caution_of_a_test(
+    data_dir: Path, map_frame: pd.DataFrame
+):
+    give_cautions_of_improved_ground(data_dir)
+    figure, _ = plotting.map_figure(
+        map_frame, "vs30", STATIONS, CORRELATIONS, _others(data_dir)
+    )
+    cautions = {
+        row[1]: row[5]
+        for trace in figure.data
+        if trace.name in ("Dilatometer tests", "Velocity profiles")
+        for row in trace.customdata.tolist()
+    }
+    improved = "<br>Caution: may be of improved ground"
+    assert cautions == {
+        "S-wave velocity profile 40000001": improved,
+        "S-wave velocity profile 40000002": improved,
+        "P-wave velocity profile 40000003": (
+            "<br>Caution: may be of improved ground; "
+            "may belong to another investigation"
+        ),
+        "Dilatometer test 50000001": improved,
+        "Dilatometer test 50000002": "<br>Caution: may belong to another investigation",
+    }
+    assert "HIDDENVSCOMMENT" not in figure.to_json()
 
 
 def test_the_hover_text_of_tests_whose_readings_were_deleted(
@@ -231,15 +271,14 @@ def test_the_hover_text_of_tests_whose_readings_were_deleted(
         writable.execute(
             "DELETE FROM dilatometer_reading WHERE dilatometer_id = 50000002"
         )
-    with data.open_data(data_dir) as conn:
-        others = queries.other_tests(conn)
-    others["test_url"] = "/test"
-    figure, _ = plotting.map_figure(map_frame, "vs30", STATIONS, CORRELATIONS, others)
+    figure, _ = plotting.map_figure(
+        map_frame, "vs30", STATIONS, CORRELATIONS, _others(data_dir)
+    )
     hover = _hover(figure)
     # Maximum depth: Unavailable, and Readings: 0.
-    assert hover["P-wave velocity profile 40000003"][3:] == ["Unavailable", "0"]
-    assert hover["Dilatometer test 50000002"][3:] == ["Unavailable", "0"]
-    assert hover["S-wave velocity profile 40000002"][3:] == ["3.00 m", "3"]
+    assert hover["P-wave velocity profile 40000003"][3:5] == ["Unavailable", "0"]
+    assert hover["Dilatometer test 50000002"][3:5] == ["Unavailable", "0"]
+    assert hover["S-wave velocity profile 40000002"][3:5] == ["3.00 m", "3"]
 
 
 @pytest.mark.parametrize("colour_by", list(plotting.LABELS))

@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
+from builders import give_cautions_of_improved_ground
 from flask.testing import FlaskClient
 from visible_text import printed_missing_words, visible_text
 
@@ -367,6 +368,69 @@ def test_the_velocity_profiles_and_dilatometer_tests_of_a_record(
             assert '<p class="caution">' in _section(text, anchor)
             assert section.index(CAUTION) < section.index("Readings"), anchor
     assert printed_missing_words(text) == []
+
+
+# The cautions of a test that may be of improved ground.
+_CROSSHOLE = (
+    ", so this is most likely a crosshole test. About half of such profiles "
+    "were measured in or beside improved ground, in trials of ground "
+    "improvement, and are not velocities of natural ground. The comment in the "
+    "file says which; this site does not show it. Read the file on NZGD before "
+    "you use this profile."
+)
+CROSSHOLE_ON_A_BOREHOLE = "NZGD lists this record as a borehole" + _CROSSHOLE
+CROSSHOLE_ON_ANOTHER_TYPE = "NZGD does not list this record as a sounding" + _CROSSHOLE
+COMMENT_CAUTION = (
+    "The file's comment on this test speaks of ground improvement, so the "
+    "ground may not be natural. This site does not show the comment. Read the "
+    "file on NZGD before you use this test."
+)
+
+
+def _cautions(text: str, anchor: str) -> list[str]:
+    """The paragraphs of caution of a test's section, in their order, as words."""
+    section = _section(text, anchor)
+    # Each stands above the table of the test.
+    assert section.rfind('class="caution"') < section.index("<table"), anchor
+    return [
+        " ".join(visible_text(paragraph).split())
+        for paragraph in re.findall(r'<p class="caution">(.*?)</p>', section, re.DOTALL)
+    ]
+
+
+def test_the_made_up_tests_have_no_caution_but_that_of_unmatched(client: FlaskClient):
+    first = client.get("/record/1001").get_data(as_text=True)
+    assert _cautions(first, "velocity_profile-40000001") == []
+    text = client.get("/record/1007").get_data(as_text=True)
+    assert _cautions(text, "velocity_profile-40000002") == []
+    assert _cautions(text, "velocity_profile-40000003") == [CAUTION]
+    assert _cautions(text, "dilatometer-50000001") == []
+    assert _cautions(text, "dilatometer-50000002") == [CAUTION]
+
+
+def test_a_test_that_may_be_of_improved_ground_says_so(
+    client: FlaskClient, data_dir: Path
+):
+    give_cautions_of_improved_ground(data_dir)
+    pages = {
+        nzgd_id: client.get(f"/record/{nzgd_id}").get_data(as_text=True)
+        for nzgd_id in (1002, 1006, 1007)
+    }
+    assert _cautions(pages[1002], "velocity_profile-40000001") == [
+        CROSSHOLE_ON_A_BOREHOLE
+    ]
+    # Two cautions are two paragraphs.
+    assert _cautions(pages[1006], "velocity_profile-40000003") == [
+        CROSSHOLE_ON_ANOTHER_TYPE,
+        CAUTION,
+    ]
+    assert _cautions(pages[1007], "velocity_profile-40000002") == [COMMENT_CAUTION]
+    assert _cautions(pages[1007], "dilatometer-50000001") == [COMMENT_CAUTION]
+    # A comment of unimproved ground is no caution.
+    assert _cautions(pages[1007], "dilatometer-50000002") == [CAUTION]
+    for text in pages.values():
+        assert "HIDDENVSCOMMENT" not in text
+        assert printed_missing_words(text) == []
 
 
 def test_a_profile_of_p_waves_does_not_speak_of_vs30(client: FlaskClient):

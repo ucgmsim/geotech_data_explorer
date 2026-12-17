@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
+from builders import give_cautions_of_improved_ground
 
 from geotech_data_explorer import data, fields, queries
 
@@ -348,14 +349,15 @@ def test_the_velocity_profiles_of_a_record(conn: sqlite3.Connection):
         "wave_type",
         "depth_kind",
         "sounding_match",
+        "improvement",
         "source_file",
         "reading_count",
         "min_depth_m",
         "max_depth_m",
     ]
     assert found.values.tolist() == [
-        [40000002, "S", "point", "only", "DMT_1007.xlsx", 3, 1.0, 3.0],
-        [40000003, "P", "point", "unmatched", "DMT_1007 <b>.xlsx", 2, 1.0, 2.0],
+        [40000002, "S", "point", "only", None, "DMT_1007.xlsx", 3, 1.0, 3.0],
+        [40000003, "P", "point", "unmatched", None, "DMT_1007 <b>.xlsx", 2, 1.0, 2.0],
     ]
     first = queries.velocity_profiles(conn, 10000001)
     assert first.loc[0, ["min_depth_m", "max_depth_m"]].tolist() == [0.0, 15.0]
@@ -395,6 +397,7 @@ def test_the_dilatometer_tests_of_a_record(conn: sqlite3.Connection):
     assert found.columns.tolist() == [
         "dilatometer_id",
         "sounding_match",
+        "improvement",
         "source_file",
         "reading_count",
         "min_depth_m",
@@ -527,3 +530,146 @@ def test_a_velocity_profile_of_a_record_with_a_borehole_is_named_by_the_borehole
         expected = queries.record(conn, 1002)["record_name"]
     assert expected == "BH_1002"
     assert others.set_index("test_id").loc[40000001, "record_name"] == "BH_1002"
+
+
+def _cautions(conn: sqlite3.Connection) -> dict[int, str]:
+    found = queries.other_test_cautions(conn)
+    assert found.columns.tolist() == ["test_kind", "test_id", "caution"]
+    return dict(zip(found["test_id"], found["caution"], strict=True))
+
+
+def _words(frame: pd.DataFrame) -> list[str | None]:
+    """Give the words of improved ground of a frame, None where there is none."""
+    return [None if pd.isna(word) else word for word in frame["improvement"]]
+
+
+IMPROVED = "may be of improved ground"
+ANOTHER = "may belong to another investigation"
+
+
+def test_the_made_up_tests_have_no_caution_of_improved_ground(
+    conn: sqlite3.Connection, others: pd.DataFrame
+):
+    # Their records are listed as soundings (SCP, DMT), and their comments are
+    # a marker word or nothing.
+    for frame in (
+        queries.velocity_profiles(conn, 10000001),
+        queries.velocity_profiles(conn, 10000007),
+        queries.dilatometers(conn, 10000007),
+    ):
+        assert frame["improvement"].isna().all()
+    assert _cautions(conn) == {
+        40000001: "",
+        40000002: "",
+        40000003: ANOTHER,
+        50000001: "",
+        50000002: ANOTHER,
+    }
+    found = queries.other_test_cautions(conn)
+    assert found[["test_kind", "test_id"]].values.tolist() == (
+        others[["test_kind", "test_id"]].values.tolist()
+    )
+
+
+def test_the_words_of_improved_ground(data_dir: Path):
+    give_cautions_of_improved_ground(data_dir)
+    with data.open_data(data_dir) as conn:
+        on_1002 = queries.velocity_profiles(conn, 10000002)
+        on_1006 = queries.velocity_profiles(conn, 10000006)
+        on_1007 = queries.velocity_profiles(conn, 10000007)
+        dilatometers = queries.dilatometers(conn, 10000007)
+        cautions = _cautions(conn)
+    # 1002 is listed as a borehole (RC), 1006 as neither a sounding nor a
+    # borehole (SNC).
+    assert on_1002["velocity_profile_id"].tolist() == [40000001]
+    assert _words(on_1002) == ["crosshole"]
+    assert on_1006["velocity_profile_id"].tolist() == [40000003]
+    assert _words(on_1006) == ["crosshole"]
+    assert _words(on_1007) == ["comment"]
+    assert _words(dilatometers) == ["comment", None]
+    assert cautions == {
+        40000001: IMPROVED,
+        40000002: IMPROVED,
+        40000003: f"{IMPROVED}; {ANOTHER}",
+        50000001: IMPROVED,
+        50000002: ANOTHER,
+    }
+
+
+@pytest.mark.parametrize(
+    ("comment", "word"),
+    [
+        ("HIDDENVSCOMMENT beside improved ground", "comment"),
+        ("Trial of ground IMPROVEMENT", "comment"),
+        ("unimproved ground", None),
+        ("UNIMPROVED ground", None),
+        ("unimproved ground beside improved ground", "comment"),
+        ("natural ground", None),
+        (None, None),
+    ],
+)
+def test_a_comment_that_speaks_of_improvement(
+    data_dir: Path, comment: str | None, word: str | None
+):
+    with sqlite3.connect(data_dir / "curated.db") as writable:
+        writable.execute(
+            "UPDATE velocity_profile SET test_comment = ? "
+            "WHERE velocity_profile_id = 40000001",
+            (comment,),
+        )
+        writable.execute(
+            "UPDATE dilatometer SET test_comment = ? WHERE dilatometer_id = 50000001",
+            (comment,),
+        )
+    with data.open_data(data_dir) as conn:
+        profile = queries.velocity_profiles(conn, 10000001)
+        dilatometers = queries.dilatometers(conn, 10000007)
+    assert _words(profile) == [word]
+    assert _words(dilatometers)[0] == word
+
+
+@pytest.mark.parametrize(
+    ("source_type", "word"),
+    [
+        ("RC", "crosshole"),
+        ("SNC", "crosshole"),
+        ("CPT", None),
+        ("SCP", None),
+        ("DMT", None),
+    ],
+)
+def test_a_velocity_profile_on_a_record_that_is_not_a_sounding_is_a_crosshole_test(
+    data_dir: Path, source_type: str, word: str | None
+):
+    # The record of profile 40000001 and of dilatometer test 50000002.
+    with sqlite3.connect(data_dir / "curated.db") as writable:
+        writable.execute(
+            "UPDATE record SET source_type = ? WHERE record_id = 10000001",
+            (source_type,),
+        )
+        writable.execute(
+            "UPDATE dilatometer SET record_id = 10000001 WHERE dilatometer_id = 50000002"
+        )
+    with data.open_data(data_dir) as conn:
+        profile = queries.velocity_profiles(conn, 10000001)
+        dilatometer = queries.dilatometers(conn, 10000001)
+    assert _words(profile) == [word]
+    # A dilatometer test is never a crosshole test.
+    assert _words(dilatometer) == [None]
+
+
+@pytest.mark.parametrize(
+    ("improvement", "sounding_match", "caution"),
+    [
+        (None, "matched", ""),
+        (None, "only", ""),
+        ("crosshole", "matched", IMPROVED),
+        ("comment", "only", IMPROVED),
+        (None, "unmatched", ANOTHER),
+        ("comment", "unmatched", f"{IMPROVED}; {ANOTHER}"),
+    ],
+)
+def test_the_caution_of_a_test(
+    improvement: str | None, sounding_match: str, caution: str
+):
+    assert queries.caution(improvement, sounding_match) == caution

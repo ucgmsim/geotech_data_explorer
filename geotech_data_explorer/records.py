@@ -36,6 +36,23 @@ _UNMATCHED_CAUTION = (
     "Its file holds other tests too, and does not say which is this "
     "investigation's. This one may belong to another investigation."
 )
+# Shown above the table of a test that may be of improved ground, by its word
+# of improved ground (see queries._improvement_sql). The caution of a crosshole
+# test begins with what NZGD lists its record as.
+_CROSSHOLE_CAUTION = (
+    "{listed}, so this is most likely a crosshole test. About half of such "
+    "profiles were measured in or beside improved ground, in trials of ground "
+    "improvement, and are not velocities of natural ground. The comment in the "
+    "file says which; this site does not show it. Read the file on NZGD before "
+    "you use this profile."
+)
+_LISTED_AS_A_BOREHOLE = "NZGD lists this record as a borehole"
+_NOT_LISTED_AS_A_SOUNDING = "NZGD does not list this record as a sounding"
+_COMMENT_CAUTION = (
+    "The file's comment on this test speaks of ground improvement, so the "
+    "ground may not be natural. This site does not show the comment. Read the "
+    "file on NZGD before you use this test."
+)
 
 
 @bp.app_template_filter("number")
@@ -86,6 +103,29 @@ def _vs30_part(
         "input": queries.vs30_input(conn, test_kind, test_id),
         "estimates": shown_rows(estimates),
     }
+
+
+def _with_cautions(tests: list[dict], record: dict) -> list[dict]:
+    """Give each velocity profile or dilatometer test of the page its cautions.
+
+    ``tests`` are the rows of ``shown_rows``. Each gets ``cautions``, the
+    paragraphs shown above its table: one where it may be of improved ground,
+    one where it may belong to another investigation.
+    """
+    for test in tests:
+        test["cautions"] = []
+        if test["improvement"] == "crosshole":
+            listed = (
+                _LISTED_AS_A_BOREHOLE
+                if record["source_type"] == "RC"
+                else _NOT_LISTED_AS_A_SOUNDING
+            )
+            test["cautions"].append(_CROSSHOLE_CAUTION.format(listed=listed))
+        elif test["improvement"] == "comment":
+            test["cautions"].append(_COMMENT_CAUTION)
+        if test["sounding_match"] == "unmatched":
+            test["cautions"].append(_UNMATCHED_CAUTION)
+    return tests
 
 
 def _plot_html(figure: go.Figure, div_id: str) -> str:
@@ -179,12 +219,11 @@ def record_page(nzgd_id: int):
         sounding_vs30=sounding_vs30,
         boreholes=shown_rows(boreholes),
         borehole_parts=borehole_parts,
-        velocity_profiles=shown_rows(profiles),
+        velocity_profiles=_with_cautions(shown_rows(profiles), record),
         profile_plots=profile_plots,
-        dilatometers=shown_rows(dilatometers),
+        dilatometers=_with_cautions(shown_rows(dilatometers), record),
         dilatometer_plots=dilatometer_plots,
         match_words=_MATCH_WORDS,
-        unmatched_caution=_UNMATCHED_CAUTION,
     )
 
 
@@ -346,9 +385,15 @@ def download_velocity_readings(nzgd_id: int, velocity_profile_id: int):
             velocity_profile_id,
         )
         readings = queries.velocity_readings(conn, velocity_profile_id)
-    # How the profile was matched travels with its readings.
-    for position, column in enumerate(["source_file", "wave_type", "sounding_match"]):
-        readings.insert(position, column, profile[column])
+    # How the profile was matched, and its caution, travel with its readings.
+    leading = {
+        "source_file": profile["source_file"],
+        "wave_type": profile["wave_type"],
+        "sounding_match": profile["sounding_match"],
+        "caution": queries.caution(profile["improvement"], profile["sounding_match"]),
+    }
+    for position, (column, value) in enumerate(leading.items()):
+        readings.insert(position, column, value)
     return _csv_response(
         readings,
         {"nzgd_id": nzgd_id, "velocity_profile_id": velocity_profile_id},
@@ -368,9 +413,14 @@ def download_dilatometer_readings(nzgd_id: int, dilatometer_id: int):
             dilatometer_id,
         )
         readings = queries.dilatometer_readings(conn, dilatometer_id)
-    # How the test was matched travels with its readings.
-    for position, column in enumerate(["source_file", "sounding_match"]):
-        readings.insert(position, column, test[column])
+    # How the test was matched, and its caution, travel with its readings.
+    leading = {
+        "source_file": test["source_file"],
+        "sounding_match": test["sounding_match"],
+        "caution": queries.caution(test["improvement"], test["sounding_match"]),
+    }
+    for position, (column, value) in enumerate(leading.items()):
+        readings.insert(position, column, value)
     return _csv_response(
         readings,
         {"nzgd_id": nzgd_id, "dilatometer_id": dilatometer_id},

@@ -1,9 +1,10 @@
 """All the SQL of the app.
 
-The tests of the map; a record with its soundings and their readings, its
-boreholes with their SPT tests and soil layers, and the Vs30 estimates of each
-test with what they took; and, for the help page, the place names, the words
-of a column and the Vs30 methods.
+The tests of the map, and the cautions of its velocity profiles and
+dilatometer tests; a record with its soundings, velocity profiles and
+dilatometer tests and their readings, its boreholes with their SPT tests and
+soil layers, and the Vs30 estimates of each test with what they took; and, for
+the help page, the place names, the words of a column and the Vs30 methods.
 """
 
 import sqlite3
@@ -193,6 +194,54 @@ JOIN record r ON r.record_id = d.record_id
 WHERE r.source = 'nzgd'
 """
 
+
+# Some velocity profiles and dilatometer tests were measured in or beside
+# improved ground, in trials of ground improvement, and are not of natural
+# ground. The comment in the file says which, and it is never shown. This rule,
+# used by the record page, the downloads and the map, gives each test one of
+# three words, in a column called improvement:
+# - crosshole: a velocity profile on a record that NZGD does not list as a
+#   sounding (CPT, SCP or DMT). It is most likely a crosshole test, and about
+#   half of these were measured in or beside improved ground.
+# - comment: else, a test whose comment speaks of improvement ("unimproved"
+#   does not count). Only this yes or no leaves the database, not the comment.
+# - NULL: neither.
+def _improvement_sql(alias: str, test_kind: str) -> str:
+    """Give the SQL of the improvement word of a test of ``test_kind``.
+
+    ``alias`` names the table of the test in the query. For a velocity
+    profile, its record must be joined as ``r``.
+    """
+    crosshole = ""
+    if test_kind == "velocity_profile":
+        crosshole = "WHEN r.source_type NOT IN ('CPT', 'SCP', 'DMT') THEN 'crosshole'"
+    return f"""
+        CASE {crosshole}
+            WHEN replace(lower({alias}.test_comment), 'unimproved', '')
+                LIKE '%improv%' THEN 'comment'
+        END"""
+
+
+_CAUTION_SQL = f"""
+SELECT 'velocity_profile' AS test_kind, v.velocity_profile_id AS test_id,
+    v.sounding_match,
+    {_improvement_sql("v", "velocity_profile")} AS improvement
+FROM velocity_profile v
+JOIN record r ON r.record_id = v.record_id
+WHERE r.source = 'nzgd'
+UNION ALL
+SELECT 'dilatometer', d.dilatometer_id, d.sounding_match,
+    {_improvement_sql("d", "dilatometer")}
+FROM dilatometer d
+JOIN record r ON r.record_id = d.record_id
+WHERE r.source = 'nzgd'
+ORDER BY test_id
+"""
+
+# What the downloads and the map say of a test that needs care.
+_IMPROVED_GROUND = "may be of improved ground"
+_ANOTHER_INVESTIGATION = "may belong to another investigation"
+
 _ESTIMATE_SQL = """
 SELECT test_kind, test_id, vs_method, vs30_method, vs30_m_per_s, ln_stddev
 FROM vs30.vs30_estimate
@@ -313,6 +362,61 @@ def other_tests(conn: sqlite3.Connection) -> pd.DataFrame:
     for name in ("vs30_method", "vs30", "vs30_ln_stddev"):
         tests[name] = np.nan
     return _in_the_types_of_the_fields(tests)
+
+
+def caution(improvement: str | None, sounding_match: str) -> str:
+    """Give the caution of a velocity profile or a dilatometer test.
+
+    Parameters
+    ----------
+    improvement : str or None
+        The test's word of improved ground (see ``_improvement_sql``), or
+        None where it has none.
+    sounding_match : str
+        How the test was given to its record.
+
+    Returns
+    -------
+    str
+        Empty, or "may be of improved ground" where the test has a word of
+        improved ground, or "may belong to another investigation" where it is
+        ``unmatched``, or both joined by "; ".
+    """
+    parts = []
+    if pd.notna(improvement):
+        parts.append(_IMPROVED_GROUND)
+    if sounding_match == "unmatched":
+        parts.append(_ANOTHER_INVESTIGATION)
+    return "; ".join(parts)
+
+
+def other_test_cautions(conn: sqlite3.Connection) -> pd.DataFrame:
+    """Give the caution of each velocity profile and each dilatometer test.
+
+    The map joins it to the rows of ``other_tests``, after its filter: it is
+    not a field of the map.
+
+    Parameters
+    ----------
+    conn : sqlite3.Connection
+        A connection from ``data.open_data``.
+
+    Returns
+    -------
+    pd.DataFrame
+        The columns ``test_kind``, ``test_id`` and ``caution``, as ``caution``
+        gives it; one row for each row of ``other_tests``, in its order.
+    """
+    found = pd.read_sql_query(_CAUTION_SQL, conn)
+    found["caution"] = [
+        caution(improvement, sounding_match)
+        for improvement, sounding_match in zip(
+            found["improvement"], found["sounding_match"], strict=True
+        )
+    ]
+    # The type of test_id in other_tests, for the join.
+    found["test_id"] = found["test_id"].astype("Int64")
+    return found[["test_kind", "test_id", "caution"]]
 
 
 def _in_the_types_of_the_fields(tests: pd.DataFrame) -> pd.DataFrame:
@@ -479,17 +583,21 @@ def velocity_profiles(conn: sqlite3.Connection, record_id: int) -> pd.DataFrame:
     Returns
     -------
     pd.DataFrame
-        One row for each profile, with the number of its readings and the
-        depths of its shallowest top and deepest bottom (the depth of a
-        reading at a point is both); empty if the record has none.
+        One row for each profile, with its word of improved ground (see
+        ``_improvement_sql``), the number of its readings and the depths of its
+        shallowest top and deepest bottom (the depth of a reading at a point
+        is both); empty if the record has none.
     """
     found = pd.read_sql_query(
         f"""
         SELECT v.velocity_profile_id, v.wave_type, v.depth_kind,
-            v.sounding_match, v.source_file,
+            v.sounding_match,
+            {_improvement_sql("v", "velocity_profile")} AS improvement,
+            v.source_file,
             coalesce(s.reading_count, 0) AS reading_count,
             s.min_depth_m, s.max_depth_m
         FROM velocity_profile v
+        JOIN record r ON r.record_id = v.record_id
         LEFT JOIN ({_VELOCITY_SUMMARY_SQL}) s
             ON s.velocity_profile_id = v.velocity_profile_id
         WHERE v.record_id = ?
@@ -550,12 +658,15 @@ def dilatometers(conn: sqlite3.Connection, record_id: int) -> pd.DataFrame:
     Returns
     -------
     pd.DataFrame
-        One row for each test, with the number of its readings and their
-        shallowest and deepest depth; empty if the record has none.
+        One row for each test, with its word of improved ground (see
+        ``_improvement_sql``), the number of its readings and their shallowest
+        and deepest depth; empty if the record has none.
     """
     found = pd.read_sql_query(
         f"""
-        SELECT d.dilatometer_id, d.sounding_match, d.source_file,
+        SELECT d.dilatometer_id, d.sounding_match,
+            {_improvement_sql("d", "dilatometer")} AS improvement,
+            d.source_file,
             coalesce(s.reading_count, 0) AS reading_count,
             s.min_depth_m, s.max_depth_m,
             d.membrane_calibration_a_kpa, d.membrane_calibration_b_kpa,

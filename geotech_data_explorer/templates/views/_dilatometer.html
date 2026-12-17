@@ -1,9 +1,9 @@
 <section class="test-section" id="dilatometer-{{ dilatometer.dilatometer_id }}">
     <h2>Dilatometer test {{ dilatometer.dilatometer_id }}</h2>
     <p>File: <code>{{ dilatometer.source_file }}</code></p>
-    {% if dilatometer.sounding_match == "unmatched" %}
-    <p class="caution">{{ unmatched_caution }}</p>
-    {% endif %}
+    {% for caution in dilatometer.cautions %}
+    <p class="caution">{{ caution }}</p>
+    {% endfor %}
     <div class="table-scroll">
     <table>
         <tr><th>Readings</th><td colspan="3">{{ dilatometer.reading_count }}</td></tr>

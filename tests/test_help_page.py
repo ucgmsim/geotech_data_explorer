@@ -88,6 +88,33 @@ def test_the_help_page_says_which_tests_have_no_estimate(client: FlaskClient):
     assert "Velocity profiles and dilatometer tests have no Vs30 estimate." in text
 
 
+IMPROVED_GROUND = (
+    "<p>Some velocity profiles and dilatometer tests may not be of natural "
+    "ground. A velocity profile on a record that NZGD does not list as a "
+    "sounding is most likely a crosshole test, and about half of these were "
+    "measured in or beside improved ground, in trials of ground improvement; the "
+    "file's comment on a few other tests speaks of ground improvement. The page "
+    "of such a test says so above its table, and the hover text of its marker "
+    "on the map ends with a caution. In the download of a velocity profile or a "
+    "dilatometer test, <code>sounding_match</code> says how the test was given "
+    "to its record (<code>matched</code>: its name agrees with the "
+    "investigation's name; <code>only</code>: its name does not say, but no "
+    "other sheet of its file has such a test; <code>unmatched</code>: its file "
+    "holds other tests too, and does not say which is this investigation's), "
+    'and <code>caution</code> is empty, "may be of improved ground", "may belong '
+    'to another investigation" (an <code>unmatched</code> test), or both.</p>'
+)
+
+
+def test_the_help_page_says_which_tests_may_be_of_improved_ground(
+    client: FlaskClient,
+):
+    text = " ".join(client.get("/query_help").get_data(as_text=True).split())
+    # Beside the sentence on the estimates of these tests.
+    no_estimate = "Velocity profiles and dilatometer tests have no Vs30 estimate.</p>"
+    assert f"{no_estimate} {IMPROVED_GROUND}" in text
+
+
 def test_the_help_page_shows_how_to_see_one_kind_of_test_alone(client: FlaskClient):
     text = client.get("/query_help").get_data(as_text=True)
     examples = text.index("<h2>Examples</h2>")

@@ -84,8 +84,28 @@ its record:
 
 The page shows these in words, under "Matched to this record". Above the table
 of an `unmatched` test it shows a caution: the test may belong to another
-investigation. Use such a test with care. The download has the column
-`sounding_match` too, so the caution goes with the numbers.
+investigation. Use such a test with care. The download has the columns
+`sounding_match` and `caution` (see below), so the caution goes with the
+numbers.
+
+### Improved ground
+
+Some velocity profiles and dilatometer tests may not be of natural ground. A
+velocity profile on a record that NZGD does not list as a sounding (its type is
+not `CPT`, `SCP` or `DMT`) is most likely a crosshole test, and about half of
+these were measured in or beside improved ground, in trials of ground
+improvement. The comment in the file says which, and the app never shows it.
+The file's comment on a few other tests, of either kind, speaks of ground
+improvement too; the app asks the database only whether it does ("unimproved"
+does not count), and the comment never leaves the database. This rule is in
+one place, `queries._improvement_sql`.
+
+Above the table of such a test the record page says so, and that the file on
+NZGD says more; two cautions of one test are two paragraphs. The hover text of
+its marker on the map ends with a line "Caution: ...". The download of a
+velocity profile or a dilatometer test has the column `caution` after
+`sounding_match`: empty, "may be of improved ground", "may belong to another
+investigation" (an `unmatched` test), or both joined by "; ".
 
 ## The Vs30 rule
 
@@ -120,7 +140,8 @@ and what it is. The old names of earlier versions are not accepted: this is a
 clean break.
 
 The downloads use the names of the columns of the databases, with `nzgd_id` in
-front; the soil layers' `soil_types` and `thickness_m` are the app's own.
+front; the soil layers' `soil_types` and `thickness_m`, and the `caution` of a
+velocity profile or a dilatometer test, are the app's own.
 
 ## Text from the source files
 
@@ -171,8 +192,9 @@ an S-wave profile read in intervals, beside its soundings. Record 1007 holds an
 S-wave profile and a P-wave profile read at single depths, and two dilatometer
 tests: one that gives the membrane calibrations and a groundwater depth, and
 one that gives neither. One profile and one dilatometer test of 1007 are
-`unmatched`. Every test starts from the same made-up rows, and the tests state
-the values they expect. Each column whose text is never shown holds a made-up
+`unmatched`. `give_cautions_of_improved_ground` of `tests/builders.py` changes a
+copy so that it holds each caution of improved ground. Every test starts from
+the same made-up rows, and the tests state the values they expect. Each column whose text is never shown holds a made-up
 marker word, and one test asks for every page and every download and checks
 that no marker is in any of them. One more module, `tests/test_real_data.py`,
 checks the app against a folder of real databases when the environment variable

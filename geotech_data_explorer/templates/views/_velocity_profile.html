@@ -1,9 +1,9 @@
 <section class="test-section" id="velocity_profile-{{ profile.velocity_profile_id }}">
     <h2>{{ profile.wave_type }}-wave velocity profile {{ profile.velocity_profile_id }}</h2>
     <p>File: <code>{{ profile.source_file }}</code></p>
-    {% if profile.sounding_match == "unmatched" %}
-    <p class="caution">{{ unmatched_caution }}</p>
-    {% endif %}
+    {% for caution in profile.cautions %}
+    <p class="caution">{{ caution }}</p>
+    {% endfor %}
     <div class="table-scroll">
     <table>
         <tr><th>Readings</th><td>{{ profile.reading_count }}</td><th>Depth of each reading</th><td>{{ "an interval" if profile.depth_kind == "interval" else "one depth" }}</td></tr>

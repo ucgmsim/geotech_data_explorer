@@ -779,3 +779,44 @@ def make_data_dir(
         vs30_shape_version,
     )
     return folder
+
+
+# A comment of a test that speaks of improved ground. It begins with a marker
+# of NEVER_SHOWN, so that a test can see that the comment is never shown.
+IMPROVED_GROUND_COMMENT = "HIDDENVSCOMMENT beside improved ground"
+
+
+def give_cautions_of_improved_ground(folder: Path) -> None:
+    """Change the made-up data of ``folder`` so that it holds each caution of
+    improved ground.
+
+    - Profile 40000001 moves to record 1002, which NZGD lists as a borehole
+      (type RC): most likely a crosshole test.
+    - Profile 40000003, which is unmatched, moves to record 1006, of the type
+      SNC: most likely a crosshole test too, which may also belong to another
+      investigation.
+    - Profile 40000002 and dilatometer test 50000001 get a comment that speaks
+      of improved ground.
+    - Dilatometer test 50000002, which is unmatched, gets a comment that speaks
+      of unimproved ground only, which is no caution.
+    """
+    with sqlite3.connect(folder / "curated.db") as conn:
+        for record_id, profile_id in ((10000002, 40000001), (10000006, 40000003)):
+            conn.execute(
+                "UPDATE velocity_profile SET record_id = ? WHERE velocity_profile_id = ?",
+                (record_id, profile_id),
+            )
+        conn.execute(
+            "UPDATE velocity_profile SET test_comment = ? "
+            "WHERE velocity_profile_id = 40000002",
+            (IMPROVED_GROUND_COMMENT,),
+        )
+        conn.execute(
+            "UPDATE dilatometer SET test_comment = ? WHERE dilatometer_id = 50000001",
+            (IMPROVED_GROUND_COMMENT,),
+        )
+        conn.execute(
+            "UPDATE dilatometer SET test_comment = 'unimproved ground' "
+            "WHERE dilatometer_id = 50000002"
+        )
+    conn.close()

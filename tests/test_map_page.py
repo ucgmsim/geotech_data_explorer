@@ -5,7 +5,7 @@ from pathlib import Path
 
 import plotly
 import pytest
-from builders import BUILD_ID, make_data_dir
+from builders import BUILD_ID, give_cautions_of_improved_ground, make_data_dir
 from flask.testing import FlaskClient
 from plotly_escapes import undo_plotly_escapes
 from visible_text import printed_missing_words
@@ -470,3 +470,28 @@ def test_secret_is_required(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 def test_the_map_page_prints_no_word_of_a_missing_value(client: FlaskClient):
     # The figures' scripts are taken out first; see visible_text.py.
     assert printed_missing_words(page(client).get_data(as_text=True)) == []
+
+
+def test_the_hover_text_of_the_map_gives_the_caution_of_a_test(
+    client: FlaskClient, data_dir: Path
+):
+    another = "<br>Caution: may belong to another investigation"
+    improved = "<br>Caution: may be of improved ground"
+    text = undo_plotly_escapes(page(client).get_data(as_text=True))
+    assert text.count(another) == 2 and improved not in text
+    give_cautions_of_improved_ground(data_dir)
+    text = undo_plotly_escapes(page(client).get_data(as_text=True))
+    assert text.count(improved) == 4
+    assert f"{improved}; may belong to another investigation" in text
+    assert "HIDDENVSCOMMENT" not in text
+    # The caution is joined after the filter.
+    text = undo_plotly_escapes(
+        page(client, query="test_id == 40000003").get_data(as_text=True)
+    )
+    assert f"{improved}; may belong to another investigation" in text
+
+
+def test_the_caution_is_not_a_field_of_the_filter(client: FlaskClient):
+    response = page(client, query='caution == ""')
+    assert response.status_code == 400
+    assert "Unknown field: caution" in response.get_data(as_text=True)
