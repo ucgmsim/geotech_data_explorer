@@ -5,7 +5,7 @@
 {% block content %}
 <div class="layout-container">
     <section>
-        <h1>CPT and SPT data extracted from NZGD records</h1>
+        <h1>CPT, SPT, velocity and dilatometer data extracted from NZGD records</h1>
         <h4>Database built on {{ built_on }} with geotech_extract {{ package_version }}</h4>
         <p><a href="{{ url_for('views.query_help') }}" target="_blank" class="help-link">Need help with queries? Click
                 here
@@ -99,8 +99,9 @@
         <!-- Right column: Histogram -->
         <div class="histogram-column">
             <div class="histogram-container">
-                {{hist_plot | safe}}
+                <!-- Before the plot: Plotly draws it at the full height of the column, over what follows it. -->
                 <p>The histogram is of soundings and boreholes only: {{ histogram_count }} are in it; {{ histogram_missing }} have no value for this parameter.</p>
+                {{hist_plot | safe}}
             </div>
         </div>
     </div>

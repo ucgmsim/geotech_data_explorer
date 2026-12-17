@@ -495,3 +495,21 @@ def test_the_caution_is_not_a_field_of_the_filter(client: FlaskClient):
     response = page(client, query='caution == ""')
     assert response.status_code == 400
     assert "Unknown field: caution" in response.get_data(as_text=True)
+
+
+def test_the_sentence_of_the_histogram_stands_before_its_plot(client: FlaskClient):
+    # Plotly draws the plot at the full height of its column, over whatever
+    # follows it there.
+    text = page(client).get_data(as_text=True)
+    column = text[text.index('<div class="histogram-container">') :]
+    assert column.index("The histogram is of soundings and boreholes only") < (
+        column.index('class="plotly-graph-div"')
+    )
+
+
+def test_the_heading_names_every_kind_of_test(client: FlaskClient):
+    text = page(client).get_data(as_text=True)
+    assert (
+        "<h1>CPT, SPT, velocity and dilatometer data extracted from NZGD records</h1>"
+        in text
+    )
