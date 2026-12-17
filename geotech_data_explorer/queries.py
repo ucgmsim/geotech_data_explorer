@@ -333,6 +333,130 @@ def cpt_readings(conn: sqlite3.Connection, cpt_id: int) -> pd.DataFrame:
     return readings
 
 
+def boreholes(conn: sqlite3.Connection, record_id: int) -> pd.DataFrame:
+    """Give the boreholes of a record, in the order of ``borehole_id``.
+
+    Parameters
+    ----------
+    conn : sqlite3.Connection
+        A connection from ``data.open_data``.
+    record_id : int
+        The ``record_id`` of the record, as ``record`` gives it.
+
+    Returns
+    -------
+    pd.DataFrame
+        One row for each borehole; empty if the record has none.
+    """
+    found = pd.read_sql_query(
+        """
+        SELECT borehole_id, source_file, source_file_kind, spt_source_file,
+            soil_source_file, hammer_efficiency_percent, measured_gwl_m,
+            borehole_diameter_mm, casing_diameter_mm
+        FROM borehole
+        WHERE record_id = ?
+        ORDER BY borehole_id
+        """,
+        conn,
+        params=(record_id,),
+    )
+    # A column with no value at all comes back as plain objects full of None.
+    for name in (
+        "hammer_efficiency_percent",
+        "measured_gwl_m",
+        "borehole_diameter_mm",
+        "casing_diameter_mm",
+    ):
+        found[name] = pd.to_numeric(found[name], errors="coerce")
+    return found
+
+
+def spt_tests(conn: sqlite3.Connection, borehole_id: int) -> pd.DataFrame:
+    """Give the SPT tests of a borehole, in the order of ``test_number``.
+
+    Parameters
+    ----------
+    conn : sqlite3.Connection
+        A connection from ``data.open_data``.
+    borehole_id : int
+        The ``borehole_id`` of the borehole.
+
+    Returns
+    -------
+    pd.DataFrame
+        One row for each test; empty if the borehole has none. ``n_value`` is
+        empty where a test was refused. The three ``..._as_written`` columns
+        hold the text of the file, for the download; the page does not show them.
+    """
+    found = pd.read_sql_query(
+        """
+        SELECT depth_m, n_value, refusal, main_drive_blows,
+            main_drive_penetration_mm, main_as_written, nval_as_written,
+            reported_as_written, hammer_efficiency_percent
+        FROM spt_test
+        WHERE borehole_id = ?
+        ORDER BY test_number
+        """,
+        conn,
+        params=(borehole_id,),
+    )
+    # Whole numbers with gaps are Int64, so that none shows as 12.0.
+    for name in ("n_value", "main_drive_blows"):
+        found[name] = pd.to_numeric(found[name], errors="coerce").astype("Int64")
+    for name in (
+        "depth_m",
+        "main_drive_penetration_mm",
+        "hammer_efficiency_percent",
+    ):
+        found[name] = pd.to_numeric(found[name], errors="coerce")
+    return found
+
+
+def soil_layers(conn: sqlite3.Connection, borehole_id: int) -> pd.DataFrame:
+    """Give the soil layers of a borehole, in the order of ``layer_number``.
+
+    Parameters
+    ----------
+    conn : sqlite3.Connection
+        A connection from ``data.open_data``.
+    borehole_id : int
+        The ``borehole_id`` of the borehole.
+
+    Returns
+    -------
+    pd.DataFrame
+        One row for each layer; empty if the borehole has none. ``soil_types``
+        holds the types of the layer in alphabetical order joined by " + ",
+        and is empty text where it has none. ``thickness_m`` is empty where the
+        layer has no bottom.
+    """
+    layers = pd.read_sql_query(
+        """
+        SELECT layer_number, top_depth_m, bottom_depth_m
+        FROM soil_layer
+        WHERE borehole_id = ?
+        ORDER BY layer_number
+        """,
+        conn,
+        params=(borehole_id,),
+    )
+    types = pd.read_sql_query(
+        """
+        SELECT layer_number, soil_type
+        FROM soil_layer_type
+        WHERE borehole_id = ?
+        ORDER BY layer_number, soil_type
+        """,
+        conn,
+        params=(borehole_id,),
+    )
+    joined = types.groupby("layer_number")["soil_type"].agg(" + ".join)
+    layers["soil_types"] = layers["layer_number"].map(joined).fillna("")
+    layers["bottom_depth_m"] = pd.to_numeric(layers["bottom_depth_m"], errors="coerce")
+    layers["thickness_m"] = layers["bottom_depth_m"] - layers["top_depth_m"]
+    return layers
+
+
 def place_names(conn: sqlite3.Connection) -> dict[str, list[str]]:
     """Give the distinct place names of each level, sorted, without empties.
 

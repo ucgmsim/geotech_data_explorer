@@ -167,3 +167,32 @@ def test_the_readings_of_a_sounding(conn: sqlite3.Connection):
     assert found.columns.tolist() == ["depth_m", "qc_mpa", "fs_mpa", "u2_mpa"]
     assert found["depth_m"].tolist() == [0.02, 7.5, 15.0]
     assert queries.cpt_readings(conn, 20000002)["u2_mpa"].isna().all()
+
+
+def test_the_borehole_of_a_record(conn: sqlite3.Connection):
+    found = queries.boreholes(conn, 10000002)
+    assert found["borehole_id"].tolist() == [30000001]
+    assert found.loc[
+        0, ["source_file_kind", "hammer_efficiency_percent", "measured_gwl_m"]
+    ].tolist() == ["AGS", 75.0, 2.5]
+
+
+def test_the_spt_tests_of_a_borehole(conn: sqlite3.Connection):
+    found = queries.spt_tests(conn, 30000001)
+    assert found["depth_m"].tolist() == [1.5, 3.0, 4.5]
+    assert found["n_value"].astype("Int64").tolist() == [12, pd.NA, 30]
+    assert found.loc[
+        1, ["refusal", "main_drive_blows", "main_as_written"]
+    ].tolist() == [
+        "in the main drive",
+        50,
+        "50/75mm",
+    ]
+    assert queries.spt_tests(conn, 30000002).empty
+
+
+def test_the_soil_layers_of_a_borehole(conn: sqlite3.Connection):
+    found = queries.soil_layers(conn, 30000001)
+    assert found["soil_types"].tolist() == ["sand + silt", "gravel"]
+    assert found["thickness_m"].tolist()[0] == 2.0
+    assert pd.isna(found["thickness_m"].tolist()[1])

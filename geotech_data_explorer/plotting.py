@@ -24,6 +24,9 @@ COLOUR_VARIABLES = [
 ]
 LABELS = dict(COLOUR_VARIABLES)
 
+# Where the plot of the SPT tests draws a refused test.
+REFUSED_N = 50
+
 
 def _numeric(series: pd.Series) -> pd.Series:
     return (
@@ -257,4 +260,47 @@ def cpt_figure(readings: pd.DataFrame) -> go.Figure:
             )
     figure.update_yaxes(autorange="reversed", row=1, col=1, title_text="Depth (m)")
     figure.update_layout(margin={"l": 60, "r": 10, "t": 40, "b": 30}, height=500)
+    return figure
+
+
+def spt_figure(tests: pd.DataFrame) -> go.Figure:
+    """Plot the SPT tests of a borehole: N against depth, depth downwards.
+
+    ``tests`` is a frame of ``queries.spt_tests``. The tests with an N value
+    are joined by a line. A refused test has no N value, so a cross at N = 50
+    marks its depth. A kind that has no test gets no trace.
+    """
+    figure = go.Figure()
+    depth = _numeric(tests["depth_m"])
+    n_value = _numeric(tests["n_value"])
+    has_n = n_value.notna()
+    if has_n.any():
+        figure.add_trace(
+            go.Scatter(
+                x=n_value[has_n],
+                y=depth[has_n],
+                mode="lines+markers",
+                name="N value",
+                hovertemplate="N = %{x:.0f} at %{y:.2f} m<extra></extra>",
+            )
+        )
+    refused = tests["refusal"].notna()
+    if refused.any():
+        figure.add_trace(
+            go.Scatter(
+                x=[REFUSED_N] * int(refused.sum()),
+                y=depth[refused],
+                mode="markers",
+                marker={"symbol": "x", "size": 10},
+                name="Refused",
+                hovertext=[
+                    f"Refused {escape(str(how))} at {at:.2f} m"
+                    for how, at in zip(tests["refusal"][refused], depth[refused])
+                ],
+                hoverinfo="text",
+            )
+        )
+    figure.update_xaxes(title_text="N value")
+    figure.update_yaxes(autorange="reversed", title_text="Depth (m)")
+    figure.update_layout(margin={"l": 60, "r": 10, "t": 20, "b": 40}, height=500)
     return figure

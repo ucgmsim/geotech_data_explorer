@@ -20,14 +20,20 @@
     </table>
     </div>
     <p>The times the record was created and changed on NZGD are not investigation dates.</p>
-    {% if soundings %}
-    <ul class="sounding-links">
+    {% if soundings or boreholes %}
+    <ul class="test-links">
         {% for sounding in soundings %}
         <li><a href="#cpt-{{ sounding.cpt_id }}">Sounding {{ sounding.cpt_id }}</a></li>
+        {% endfor %}
+        {% for borehole in boreholes %}
+        <li><a href="#borehole-{{ borehole.borehole_id }}">Borehole {{ borehole.borehole_id }}</a></li>
         {% endfor %}
     </ul>
     {% for sounding in soundings %}
     {% include "views/_sounding.html" %}
+    {% endfor %}
+    {% for borehole in boreholes %}
+    {% include "views/_borehole.html" %}
     {% endfor %}
     {% else %}
     <p>No soundings or boreholes are stored for this record.</p>

@@ -129,3 +129,39 @@ def test_a_sounding_without_readings_is_still_shown(
     response = client.get("/record/1003")
     assert response.status_code == 200
     assert 'id="cpt-20000003-plot"' in response.get_data(as_text=True)
+
+
+def test_a_borehole_has_a_section(client: FlaskClient):
+    text = client.get("/record/1002").get_data(as_text=True)
+    for shown in (
+        'id="borehole-30000001"',
+        "BH_1002.ags",
+        "AGS",
+        "75.00",
+        'id="borehole-30000001-plot"',
+        "in the main drive",
+        "sand + silt",
+        "gravel",
+        "2.000",
+    ):
+        assert shown in text, shown
+    assert "No soundings or boreholes are stored for this record." not in text
+
+
+def test_a_refused_test_is_shown_as_refused(client: FlaskClient):
+    text = client.get("/record/1002").get_data(as_text=True)
+    assert '"name":"Refused"' in text.replace(" ", "") and "cross at N = 50" in text
+
+
+def test_what_the_file_writes_of_a_test_is_not_on_the_page(client: FlaskClient):
+    text = client.get("/record/1002").get_data(as_text=True)
+    assert "50/75mm" not in text and "5/6//7/7/8/8" not in text
+
+
+def test_a_borehole_without_tests_or_without_layers_says_so(client: FlaskClient):
+    assert "No SPT tests are stored for this borehole." in client.get(
+        "/record/1004"
+    ).get_data(as_text=True)
+    text = client.get("/record/1006").get_data(as_text=True)
+    assert "No soil layers are stored for this borehole." in text
+    assert "BH_1006 &lt;b&gt;.pdf" in text

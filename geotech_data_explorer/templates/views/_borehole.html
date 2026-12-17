@@ -1,0 +1,40 @@
+{% set parts = borehole_parts[borehole.borehole_id] %}
+<section class="test-section" id="borehole-{{ borehole.borehole_id }}">
+    <h2>Borehole {{ borehole.borehole_id }}</h2>
+    <p>File: <code>{{ borehole.source_file }}</code> ({{ borehole.source_file_kind }})</p>
+    <div class="table-scroll">
+    <table>
+        <tr><th>File of the SPT tests</th><td>{{ borehole.spt_source_file or 'Not available' }}</td><th>File of the soil layers</th><td>{{ borehole.soil_source_file or 'Not available' }}</td></tr>
+        <tr><th>Hammer efficiency (%)</th><td>{{ borehole.hammer_efficiency_percent | number }}</td><th>Measured groundwater depth (m)</th><td>{{ borehole.measured_gwl_m | number }}</td></tr>
+        <tr><th>Borehole diameter (mm)</th><td>{{ borehole.borehole_diameter_mm | number }}</td><th>Casing diameter (mm)</th><td>{{ borehole.casing_diameter_mm | number }}</td></tr>
+    </table>
+    </div>
+    <h3>SPT tests</h3>
+    {% if parts.tests %}
+    {{ parts.plot | safe }}
+    <p>A refused test has no N value; the plot draws it as a cross at N = 50.</p>
+    <div class="table-scroll">
+    <table>
+        <tr><th>Depth (m)</th><th>N value</th><th>Refused</th><th>Blows of the main drive</th><th>Penetration of the main drive (mm)</th></tr>
+        {% for test in parts.tests %}
+        <tr><td>{{ test.depth_m | number }}</td><td>{{ test.n_value | number(0) }}</td><td>{{ test.refusal or '' }}</td><td>{{ test.main_drive_blows | number(0) }}</td><td>{{ test.main_drive_penetration_mm | number }}</td></tr>
+        {% endfor %}
+    </table>
+    </div>
+    {% else %}
+    <p>No SPT tests are stored for this borehole.</p>
+    {% endif %}
+    <h3>Soil layers</h3>
+    {% if parts.layers %}
+    <div class="table-scroll">
+    <table>
+        <tr><th>Top (m)</th><th>Bottom (m)</th><th>Thickness (m)</th><th>Soil types</th></tr>
+        {% for layer in parts.layers %}
+        <tr><td>{{ layer.top_depth_m | number(3) }}</td><td>{{ layer.bottom_depth_m | number(3) }}</td><td>{{ layer.thickness_m | number(3) }}</td><td>{{ layer.soil_types }}</td></tr>
+        {% endfor %}
+    </table>
+    </div>
+    {% else %}
+    <p>No soil layers are stored for this borehole.</p>
+    {% endif %}
+</section>

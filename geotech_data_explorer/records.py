@@ -53,9 +53,25 @@ def record_page(nzgd_id: int):
             )
             for cpt_id in map(int, soundings["cpt_id"])
         }
+        boreholes = queries.boreholes(conn, record["record_id"])
+        borehole_parts = {}
+        for borehole_id in map(int, boreholes["borehole_id"]):
+            tests = queries.spt_tests(conn, borehole_id)
+            borehole_parts[borehole_id] = {
+                "tests": tests.to_dict("records"),
+                "layers": queries.soil_layers(conn, borehole_id).to_dict("records"),
+                "plot": plotting.spt_figure(tests).to_html(
+                    full_html=False,
+                    include_plotlyjs=False,
+                    div_id=f"borehole-{borehole_id}-plot",
+                    config={"responsive": True},
+                ),
+            }
     return flask.render_template(
         "views/record.html",
         record=record,
         soundings=soundings.to_dict("records"),
         plots=plots,
+        boreholes=boreholes.to_dict("records"),
+        borehole_parts=borehole_parts,
     )

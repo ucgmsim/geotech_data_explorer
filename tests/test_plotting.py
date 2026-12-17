@@ -114,3 +114,36 @@ def test_one_missing_value_among_others_is_no_note():
     figure = plotting.cpt_figure(readings)
     assert [len(trace.y) for trace in figure.data] == [3, 2, 3]
     assert _notes(figure).count("Not measured") == 0
+
+
+def test_the_spt_tests_of_a_borehole_are_drawn(data_dir: Path):
+    with data.open_data(data_dir) as conn:
+        both = plotting.spt_figure(queries.spt_tests(conn, 30000001))
+        zero = plotting.spt_figure(queries.spt_tests(conn, 30000003))
+    assert [trace.name for trace in both.data] == ["N value", "Refused"]
+    assert list(both.data[0].x) == [12, 30] and list(both.data[0].y) == [1.5, 4.5]
+    assert list(both.data[1].x) == [50] and list(both.data[1].y) == [3.0]
+    assert both.data[1].marker.symbol == "x"
+    assert "in the main drive" in both.data[1].hovertext[0]
+    assert [trace.name for trace in zero.data] == ["N value"]
+    assert list(zero.data[0].x) == [5, 0]
+
+
+def test_the_spt_figure_is_made_for_every_shape_of_tests(data_dir: Path):
+    with data.open_data(data_dir) as conn:
+        full = queries.spt_tests(conn, 30000001)
+        empty = queries.spt_tests(conn, 30000002)
+    refused_only = full[full["refusal"].notna()]
+    assert [t.name for t in plotting.spt_figure(refused_only).data] == ["Refused"]
+    assert [
+        t.name for t in plotting.spt_figure(full[full["n_value"].notna()]).data
+    ] == ["N value"]
+    assert plotting.spt_figure(empty).data == ()
+
+
+def test_the_words_of_a_refusal_are_escaped_in_the_hover_text():
+    tests = pd.DataFrame(
+        {"depth_m": [1.0], "n_value": [pd.NA], "refusal": ["<b>x</b>"]}
+    ).astype({"n_value": "Int64"})
+    figure = plotting.spt_figure(tests)
+    assert "<b>" not in figure.data[0].hovertext[0]
