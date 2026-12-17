@@ -59,8 +59,9 @@ def _mask(value: object, frame: pd.DataFrame) -> pd.Series:
 
 
 def _numeric(value: object) -> bool:
+    # True and false are not numbers here, in a column as in a constant.
     if isinstance(value, pd.Series):
-        return is_numeric_dtype(value.dtype)
+        return is_numeric_dtype(value.dtype) and not is_bool_dtype(value.dtype)
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
@@ -76,8 +77,11 @@ def _evaluate(node: ast.AST, frame: pd.DataFrame):
         if node.id not in QUERY_FIELDS:
             raise QueryError(f"Unknown field: {node.id}")
         column = frame[node.id]
+        # Every number field is compared as float64, so that a missing id
+        # behaves as a missing value of any other number. The ids are whole
+        # numbers far below 2**53, which float64 holds exactly.
         return (
-            pd.to_numeric(column, errors="coerce")
+            pd.to_numeric(column, errors="coerce").astype("float64")
             if node.id in NUMBER_FIELDS
             else column
         )
@@ -228,5 +232,6 @@ def filter_tests(frame: pd.DataFrame, expression: str) -> pd.DataFrame:
         KeyError,
         ZeroDivisionError,
         OverflowError,
+        NotImplementedError,
     ) as error:
         raise QueryError(f"Invalid filter: {error}") from error

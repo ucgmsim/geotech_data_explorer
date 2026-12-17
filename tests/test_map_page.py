@@ -70,6 +70,7 @@ def test_the_map_page(client: FlaskClient):
         ({"colour_by": "type_prefix", "hist_by": "max_depth_m"}, "Showing 5 tests"),
         ({"query": "cpt_id > 20000001"}, "Showing 2 tests from 2 NZGD records"),
         ({"query": "borehole_id.isna()"}, "Showing 3 tests from 2 NZGD records"),
+        ({"query": "cpt_id != 20000001"}, "Showing 4 tests from 4 NZGD records"),
     ],
 )
 def test_choices_and_filters(client: FlaskClient, query: dict, shown: str):
@@ -177,6 +178,18 @@ def test_a_histogram_without_values_renders(client: FlaskClient):
 @pytest.mark.parametrize("query", ["vs30 >", '@__import__("os").getcwd()'])
 def test_a_bad_query_is_a_bad_request(client: FlaskClient, query: str):
     assert page(client, query=query).status_code == 400
+
+
+@pytest.mark.parametrize(
+    "query",
+    ["vs30_available / vs30_available > 0", "vs30.isna() / vs30.notna() > 0"],
+)
+def test_arithmetic_on_true_or_false_is_refused_and_not_an_error_of_the_server(
+    client: FlaskClient, query: str
+):
+    assert page(client, query=query).status_code == 400
+    response = client.get("/validate", query_string={"query": query})
+    assert response.status_code == 200 and "Unsupported filter syntax" in response.text
 
 
 @pytest.mark.parametrize("query", ["unknown > 0", '__import__("os").system("id")'])

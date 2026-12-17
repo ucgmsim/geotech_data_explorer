@@ -53,6 +53,7 @@
         <h2>Vs30 availability and missing values</h2>
         <p>The "Tests to include" menu applies after your filter. "All tests" keeps tests that have no Vs30 estimate for the correlations you chose. A test has an estimate when its Vs30 is a number above 0; its uncertainty and its residual need not be given.</p>
         <p>A filter such as <code>vs30 &gt; 200</code> leaves out tests with no Vs30. To pick those tests, use <code>vs30_available == False</code>. A histogram leaves out tests with no value and says how many it left out.</p>
+        <p>A comparison with a missing value is false, except <code>!=</code> and <code>not in</code>, which are true.</p>
         <p>Depths and ground water levels are in metres, and Vs30 is in metres per second. <code>vs30_ln_stddev</code> and <code>foster_2019_vs30_stddev</code> are in natural-log units. Each time of the record is NZGD's, not the day of the investigation.</p>
 
         <h2>Downloads</h2>

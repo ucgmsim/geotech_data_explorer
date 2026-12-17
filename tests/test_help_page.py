@@ -79,5 +79,13 @@ def test_the_map_says_what_the_estimates_are(client: FlaskClient):
     assert "query_help#vs30-methods" in text
 
 
+def test_the_help_page_gives_the_rule_of_a_missing_value(client: FlaskClient):
+    text = client.get("/query_help").get_data(as_text=True)
+    assert (
+        "A comparison with a missing value is false, except <code>!=</code> and "
+        "<code>not in</code>, which are true."
+    ) in text
+
+
 def test_the_help_page_prints_no_word_of_a_missing_value(client: FlaskClient):
     assert printed_missing_words(client.get("/query_help").get_data(as_text=True)) == []

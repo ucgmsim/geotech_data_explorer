@@ -51,6 +51,11 @@ def map_frame(data_dir: Path) -> pd.DataFrame:
         ("(vs30 * 2 - 100) % 300 == 0", 1),
         ("vs30 >= 300 or vs30 < 250", 2),
         ("True", 5),
+        # A missing id counts as not equal, as a missing value of any number does.
+        ("cpt_id != 20000001", 4),
+        ("cpt_id not in [20000001]", 4),
+        ("borehole_id != 30000001", 4),
+        ("measured_gwl_m != 1.7", 4),
     ],
 )
 def test_supported_filters(map_frame: pd.DataFrame, expression: str, count: int):
@@ -132,6 +137,9 @@ def test_filters_match_pandas_query(client: FlaskClient, map_frame: pd.DataFrame
         "vs30 if vs30_available else vs30",
         'f"{vs30}" == "1"',
         "{1: vs30}",
+        # Arithmetic on true/false values is not arithmetic on numbers.
+        "vs30_available / vs30_available > 0",
+        "vs30.isna() / vs30.notna() > 0",
     ],
 )
 def test_unsupported_filters(map_frame: pd.DataFrame, expression: str):
