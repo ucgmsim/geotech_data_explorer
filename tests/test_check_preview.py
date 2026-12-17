@@ -1,6 +1,7 @@
 """Check that the preview's checks work out what to expect from a data folder."""
 
 import importlib.util
+import socket
 import sqlite3
 import sys
 import threading
@@ -138,3 +139,46 @@ def test_only_a_local_origin_is_checked(data_dir: Path, capsys: pytest.CaptureFi
     )
     assert status == 1
     assert "local HTTP origin" in capsys.readouterr().err
+
+
+def test_a_connection_that_is_accepted_and_dropped_ends_in_one_sentence(
+    data_dir: Path, capsys: pytest.CaptureFixture
+):
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+
+    def drop_connections() -> None:
+        while True:
+            try:
+                connection, _ = listener.accept()
+            except OSError:
+                return
+            connection.close()
+
+    thread = threading.Thread(target=drop_connections, daemon=True)
+    thread.start()
+    origin = f"http://127.0.0.1:{listener.getsockname()[1]}"
+    try:
+        status = check_preview.main([origin, "--data", str(data_dir), "--app-only"])
+    finally:
+        listener.close()
+        thread.join(timeout=10)
+    error = capsys.readouterr().err
+    assert status == 1
+    assert error.startswith(f"Cannot reach the preview at {origin}: ")
+    assert error.count("\n") == 1 and "Traceback" not in error
+
+
+def test_a_folder_whose_databases_cannot_be_read_ends_in_one_sentence(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+):
+    folder = tmp_path / "empty_files"
+    folder.mkdir()
+    for name in ("curated.db", "site_context.db", "vs30_estimates.db"):
+        (folder / name).touch()
+    status = check_preview.main(["http://127.0.0.1:1", "--data", str(folder)])
+    error = capsys.readouterr().err
+    assert status == 1
+    assert error.count("\n") == 1 and "Traceback" not in error
+    assert "data folder" in error

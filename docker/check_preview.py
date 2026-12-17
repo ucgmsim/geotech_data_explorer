@@ -10,8 +10,11 @@ build of the data and not one in particular.
 
 With --app-only the checks leave out what needs the proxy or the production
 settings: that the map's answer is compressed (the proxy does it), the
-Content-Security-Policy header (the proxy sets it) and the request with several
-KB of headers (it tests the proxy and the server behind it). The app must still
+Content-Security-Policy header (the proxy sets it), the request with several
+KB of headers (it tests the proxy and the server behind it) and the address
+/nzgd without a slash at the end (the proxy gives it to the app as an address
+of its own; the development server used for --app-only answers it with a
+redirect instead). The app must still
 have been given the session cookie settings of the preview, as the checks of
 the session look at them.
 
@@ -22,6 +25,7 @@ system's python3 and does not repeat a mistake of the app.
 import argparse
 import csv
 import gzip
+import http.client
 import io
 import json
 import re
@@ -41,7 +45,7 @@ from pathlib import Path
 WAIT_TRIES = 30
 WAIT_SECONDS = 1
 
-# The correlations the map starts with (spec 5.3).
+# The correlations the map starts with (see docs/data.md).
 DEFAULT_CPT_CORRELATION = "andrus_2007_pleistocene"
 DEFAULT_SPT_CORRELATION = "brandenberg_2010"
 BOORE_METHODS = ("boore_2004", "boore_2011")
@@ -59,6 +63,10 @@ SOIL_LAYERS_HEADER = (
 )
 
 PROXIED_HEADERS = {f"X-Preview-Proxied-Header-{i}": "x" * 1000 for i in range(6)}
+
+
+class FolderError(Exception):
+    """The data folder cannot give what the checks need."""
 
 
 @dataclass(frozen=True)
@@ -125,7 +133,7 @@ def _first_test(conn: sqlite3.Connection, table: str, column: str) -> tuple[int,
     """
     row = conn.execute(sql).fetchone()
     if row is None:
-        raise SystemExit(f"The data folder has no {table} to open a page of.")
+        raise FolderError(f"The data folder has no {table} to open a page of.")
     return row[0], row[1]
 
 
@@ -422,13 +430,23 @@ def check_session_cookie(preview: Preview, want: Expected) -> None:
 
 def check_compression(preview: Preview, want: Expected) -> None:
     """The map is compressed when gzip is asked for, and sets its security policy."""
-    _, headers = preview.fetch("/nzgd/", decompress=False)
+    _, headers = preview.fetch("/nzgd", decompress=False)
     encoding = headers.get("Content-Encoding")
     _require(encoding == "gzip", f"the map was sent with encoding {encoding}, not gzip")
     policy = headers.get("Content-Security-Policy", "")
     _require(
         "script-src" in policy,
         "the map has no script-src in its Content-Security-Policy",
+    )
+
+
+def check_address_without_slash(preview: Preview, want: Expected) -> None:
+    """The address /nzgd, without a slash, shows the same map as /nzgd/."""
+    with_slash = _shown_count(preview.text("/nzgd/"))
+    without = _shown_count(preview.text("/nzgd"))
+    _require(
+        without is not None and without == with_slash,
+        f"/nzgd shows {without} (tests, records), /nzgd/ shows {with_slash}",
     )
 
 
@@ -455,6 +473,7 @@ CHECKS: list[tuple[Check, bool]] = [
     (check_assets, False),
     (check_geonet_session, False),
     (check_session_cookie, False),
+    (check_address_without_slash, True),
     (check_compression, True),
     (check_many_headers, True),
 ]
@@ -466,7 +485,7 @@ def _wait_for_server(preview: Preview) -> None:
         try:
             preview.fetch("/nzgd/query_help")
             return
-        except urllib.error.URLError:
+        except (OSError, http.client.HTTPException):
             if attempt == WAIT_TRIES - 1:
                 raise
             time.sleep(WAIT_SECONDS)
@@ -490,7 +509,11 @@ def main(argv: list[str] | None = None) -> int:
     }:
         print("Run preview checks against a local HTTP origin only.", file=sys.stderr)
         return 1
-    want = expected(args.data)
+    try:
+        want = expected(args.data)
+    except (sqlite3.Error, FolderError) as error:
+        print(f"Cannot read the data folder {args.data}: {error}", file=sys.stderr)
+        return 1
     preview = Preview(args.origin)
     try:
         _wait_for_server(preview)
@@ -499,9 +522,10 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             check(preview, want)
             print(f"PASS {check.__doc__}")
-    except urllib.error.URLError as error:
+    except (OSError, http.client.HTTPException) as error:
+        words = error.reason if isinstance(error, urllib.error.URLError) else error
         print(
-            f"Cannot reach the preview at {args.origin}: {error.reason}",
+            f"Cannot reach the preview at {args.origin}: {words}",
             file=sys.stderr,
         )
         return 1
