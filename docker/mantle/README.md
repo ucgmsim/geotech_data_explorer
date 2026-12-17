@@ -255,8 +255,9 @@ release's base folder, is needed only where that release is in another base
 folder (see [section 5](#5-move-the-app-to-another-machine-or-drive)).
 
 **6. Commit.** Read `docker/mantle/releases/RELEASE/deployment.env` and
-`docker/mantle/releases/RELEASE/nzgd_map.service`. Then commit them with the
-change of the code, and push:
+`docker/mantle/releases/RELEASE/nzgd_map.service`. Then commit them, and push.
+The change of the code itself must be committed too: `git status` shows what is
+not.
 
 ```bash
 git add docker/mantle/releases/RELEASE
@@ -465,14 +466,14 @@ sudo bash /mnt/new_data/web_apps/nzgd_map/releases/RELEASE/rollback-public.sh --
 
 The drive of the base folder has no redundancy, so keep nothing only there.
 The versions are also on the group's storage, the image can be built again
-from this repository, and the session key can be made anew. Keep a copy of the
-station file with the versions on the group's storage. If none is left, make
-one anew: a text file with one GeoNet station a line, its longitude, latitude
-and name, separated by spaces or commas, such as `172.6300 -43.5300 NAME`.
+from this repository, and the session key can be made anew. The station file is
+in this repository: `docker/mantle/geoNet_stats+2023-06-28.ll`, the positions of
+the GeoNet stations as of 28 June 2023. It is a text file with one station a
+line: its longitude, latitude and name, separated by spaces.
 
 **What to copy:** a version (or take one from the group's storage); the
-station file, `data/geoNet_stats+2023-06-28.ll`; and, to keep visitors'
-sessions, the session key, `runtime/container.env`. Nothing else.
+station file, from this repository; and, to keep visitors' sessions, the
+session key, `runtime/container.env`. Nothing else.
 
 **What to make anew:** the account `nzgd_map` with its own rootless Docker; the
 unit (the installer installs it); and the route on the proxy, 2p, where the

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from geotech_data_explorer import create_app
+from geotech_data_explorer import create_app, views
 
 INSTALLER = Path(__file__).resolve().parents[1] / "docker/mantle/install-public.sh"
 
@@ -45,3 +45,28 @@ def test_installer_checks_default_stations_in_a_request_context(
     else:
         with pytest.raises(AssertionError):
             exec(code, {})  # noqa: S102 - execute the repository-owned diagnostic verbatim.
+
+
+def test_the_repository_holds_the_station_file_of_the_newest_release(
+    tmp_path: Path, data_dir: Path
+):
+    """A new base needs the file, so it must be here and the app must read it."""
+    mantle = Path(__file__).resolve().parents[1] / "docker/mantle"
+    newest = max((mantle / "releases").iterdir()) / "deployment.env"
+    (name,) = [
+        line.partition("=")[2]
+        for line in newest.read_text().splitlines()
+        if line.startswith("NZGD_MAP_STATIONS_NAME=")
+    ]
+    app = create_app(
+        {
+            "SECRET_KEY": "test",
+            "DATA_DIR": str(data_dir),
+            "GEONET_STATIONS_PATH": str(mantle / name),
+        },
+        instance_path=str(tmp_path / "instance"),
+    )
+    with app.test_request_context():
+        stations = views.load_geonet_stations()
+    assert len(stations) == 872
+    assert not stations.isna().any(axis=None)
