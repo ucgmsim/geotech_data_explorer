@@ -167,15 +167,22 @@ if (( rollback_same_base )); then
     fi
 fi
 
+# What is said before the stop. The previous release may serve already, but
+# other data than --with-data asks for: then the stop takes the site down too.
+if [[ $rollback_runs == this ]]; then
+    rollback_stopping="Stopping release $NZGD_MAP_RELEASE_ID; the site is down until release $NZGD_MAP_PREVIOUS_RELEASE_ID is up."
+elif (( rollback_with_data )) && [[ $rollback_version != "$rollback_now_version" ]] \
+    && data_previous_up "$NZGD_MAP_PREVIOUS_BASE" 0 2>/dev/null; then
+    rollback_stopping="Stopping release $NZGD_MAP_PREVIOUS_RELEASE_ID, which serves $rollback_now_version; the site is down until it is up on $rollback_version."
+else
+    rollback_stopping="The unit of release $NZGD_MAP_PREVIOUS_RELEASE_ID is installed, but it does not serve: it is started again."
+fi
+
 # From here on signals are ignored: the rest is short, and half a rollback is
 # worse than none. Each step is checked by hand.
 trap '' INT TERM HUP PIPE
 set +e
-if [[ $rollback_runs == this ]]; then
-    echo "Stopping release $NZGD_MAP_RELEASE_ID; the site is down until release $NZGD_MAP_PREVIOUS_RELEASE_ID is up."
-else
-    echo "The unit of release $NZGD_MAP_PREVIOUS_RELEASE_ID is installed, but it does not serve: it is started again."
-fi
+echo "$rollback_stopping"
 systemctl stop nzgd_map.service
 if (( rollback_with_data )) && [[ $rollback_earlier != "$rollback_now_version" ]]; then
     { data_set_link previous "$rollback_now" && data_set_link current "$rollback_earlier"; } \

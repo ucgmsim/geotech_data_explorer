@@ -483,7 +483,12 @@ def systemctl(state, args):
     elif args == ["is-active", "--quiet", "nzgd_map.service"]:
         sys.exit(0 if state["active"] else 3)
     elif args == ["is-enabled", "--quiet", "nzgd_map.service"]:
-        sys.exit(0 if state["enabled"] and os.path.exists(unit) else 1)
+        if not os.path.exists(unit):
+            # Some versions of systemd say so, --quiet or not.
+            print("Failed to get unit file state for nzgd_map.service: "
+                  "No such file or directory", file=sys.stderr)
+            sys.exit(1)
+        sys.exit(0 if state["enabled"] else 1)
     elif args == ["show", "nzgd_map.service", "-p", "DropInPaths", "--value"]:
         print(state["drop_ins"])
     else:

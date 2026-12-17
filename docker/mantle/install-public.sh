@@ -95,9 +95,15 @@ install_previous_runs() {
     fi
 }
 
-# Name the data folder that this run made, where a failure keeps it.
+# Name the data folder that this run made, where a failure keeps it. With
+# --update the same command is refused until the previous release serves again.
 install_kept() {
-    [[ -z $data_made ]] || echo "$data_made is kept: the same command, given again, uses it." >&2
+    [[ -n $data_made ]] || return 0
+    if (( install_update )); then
+        echo "$data_made is kept: once release $NZGD_MAP_PREVIOUS_RELEASE_ID serves again, the same command, given again, uses it." >&2
+    else
+        echo "$data_made is kept: the same command, given again, uses it." >&2
+    fi
 }
 
 # 7. Put back what step 6 changed: the unit, and the data's links where this
@@ -292,7 +298,8 @@ else
         install_had_unit=1
     fi
 fi
-if systemctl is-enabled --quiet nzgd_map.service; then
+# Some versions of systemd print a line here where no unit is installed.
+if systemctl is-enabled --quiet nzgd_map.service 2>/dev/null; then
     install_was_enabled=1
 fi
 

@@ -610,6 +610,8 @@ def test_a_machine_where_the_app_does_not_run(tmp_path: Path):
     run = mantle.install("--data", str(mantle.source))
     assert run.returncode == 0, run.output
     assert run.last == done(FIRST, SOURCE_VERSION, NEW_BUILD)
+    # The question whether a unit is enabled, where none is, says nothing.
+    assert "Failed to get unit file state" not in run.output
     secret = mantle.base / "runtime" / "container.env"
     assert secret.stat().st_mode & 0o777 == 0o640
     assert mantle.owner(secret) == "root:nzgd_map"
@@ -836,9 +838,12 @@ def test_a_unit_kept_by_an_earlier_run_is_not_written_over(tmp_path: Path):
 
 
 def kept(mantle: Mantle) -> str:
-    """The line that names the data folder a failed run keeps."""
+    """The line that names the data folder a failed run of SECOND keeps."""
     folder = mantle.data / SOURCE_VERSION
-    return f"{folder} is kept: the same command, given again, uses it."
+    return (
+        f"{folder} is kept: once release {FIRST} serves again, "
+        "the same command, given again, uses it."
+    )
 
 
 def test_a_failed_step_of_the_putting_back_starts_nothing(tmp_path: Path):
@@ -1222,6 +1227,25 @@ def test_a_rollback_given_again_after_a_failed_start(tmp_path: Path):
     run = mantle.rollback(SECOND, "--with-data")
     assert run.last == f"done: release {FIRST} serves again"
     assert f"Stopping release {SECOND}" not in run.output
+    assert mantle.links() == {"current": OLD, "previous": NEW}
+    assert run.state["mount"] == str(mantle.data / OLD)
+
+
+def test_a_rollback_with_data_where_the_previous_release_serves_other_data(
+    tmp_path: Path,
+):
+    mantle = make(tmp_path, "second")
+    # Rolled back without its data first: release FIRST serves NEW.
+    assert mantle.rollback(SECOND).last == f"done: release {FIRST} serves again"
+    assert mantle.links() == {"current": NEW, "previous": OLD}
+    run = mantle.rollback(SECOND, "--with-data")
+    assert run.last == f"done: release {FIRST} serves again"
+    # It says that the site goes down, and does not say that it was down.
+    assert (
+        f"Stopping release {FIRST}, which serves {NEW}; "
+        f"the site is down until it is up on {OLD}." in run.lines
+    )
+    assert "does not serve" not in run.output
     assert mantle.links() == {"current": OLD, "previous": NEW}
     assert run.state["mount"] == str(mantle.data / OLD)
 
