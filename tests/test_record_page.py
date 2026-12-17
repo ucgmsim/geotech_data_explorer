@@ -1,3 +1,6 @@
+import sqlite3
+from pathlib import Path
+
 import pandas as pd
 import pytest
 from flask.testing import FlaskClient
@@ -116,3 +119,13 @@ def test_a_sounding_without_pore_pressure_is_drawn(client: FlaskClient):
 def test_text_that_is_never_shown_is_not_on_the_page(client: FlaskClient):
     text = client.get("/record/1001").get_data(as_text=True)
     assert "Example Street" not in text
+
+
+def test_a_sounding_without_readings_is_still_shown(
+    client: FlaskClient, data_dir: Path
+):
+    with sqlite3.connect(data_dir / "curated.db") as conn:
+        conn.execute("DELETE FROM cpt_reading WHERE cpt_id = 20000003")
+    response = client.get("/record/1003")
+    assert response.status_code == 200
+    assert 'id="cpt-20000003-plot"' in response.get_data(as_text=True)

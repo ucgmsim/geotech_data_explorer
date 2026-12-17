@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import pandas as pd
+import plotly.graph_objects as go
 import pytest
 
 from geotech_data_explorer import data, plotting, queries
@@ -64,13 +65,52 @@ def test_an_extreme_vs30_limits_only_the_colour_scale(map_frame: pd.DataFrame):
     assert sorted(histogram.data[0].x) == [200.0, 100000.0] and missing == 3
 
 
+def _notes(figure: go.Figure) -> list[str]:
+    return [note.text for note in figure.layout.annotations]
+
+
 def test_a_sounding_is_drawn_in_three_panels(data_dir: Path):
     with data.open_data(data_dir) as conn:
         full = plotting.cpt_figure(queries.cpt_readings(conn, 20000001))
         no_pressure = plotting.cpt_figure(queries.cpt_readings(conn, 20000002))
     assert [len(trace.y) for trace in full.data] == [3, 3, 3]
-    assert not full.layout.annotations or all(
-        note.text != "Not measured" for note in full.layout.annotations
-    )
+    assert _notes(full).count("Not measured") == 0
     assert [len(trace.y) for trace in no_pressure.data] == [3, 3, 0]
-    assert "Not measured" in [note.text for note in no_pressure.layout.annotations]
+    assert _notes(no_pressure).count("Not measured") == 1
+
+
+def test_a_sounding_without_cone_resistance_is_drawn():
+    readings = pd.DataFrame(
+        {
+            "depth_m": [1.0, 2.0],
+            "qc_mpa": [None, None],
+            "fs_mpa": [0.1, 0.2],
+            "u2_mpa": [0.0, 0.1],
+        }
+    )
+    figure = plotting.cpt_figure(readings)
+    assert [len(trace.y) for trace in figure.data] == [0, 2, 2]
+    assert _notes(figure).count("Not measured") == 1
+    (note,) = [n for n in figure.layout.annotations if n.text == "Not measured"]
+    assert (note.xref, note.yref) == ("x domain", "y domain")
+
+
+def test_a_sounding_without_readings_has_three_notes():
+    readings = pd.DataFrame(columns=["depth_m", "qc_mpa", "fs_mpa", "u2_mpa"])
+    figure = plotting.cpt_figure(readings)
+    assert [len(trace.y) for trace in figure.data] == [0, 0, 0]
+    assert _notes(figure).count("Not measured") == 3
+
+
+def test_one_missing_value_among_others_is_no_note():
+    readings = pd.DataFrame(
+        {
+            "depth_m": [1.0, 2.0, 3.0],
+            "qc_mpa": [1.0, 2.0, 3.0],
+            "fs_mpa": [0.1, None, 0.3],
+            "u2_mpa": [0.0, 0.1, 0.2],
+        }
+    )
+    figure = plotting.cpt_figure(readings)
+    assert [len(trace.y) for trace in figure.data] == [3, 2, 3]
+    assert _notes(figure).count("Not measured") == 0

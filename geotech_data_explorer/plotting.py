@@ -245,10 +245,12 @@ def cpt_figure(readings: pd.DataFrame) -> go.Figure:
             col=column,
         )
         if not measured.any():
+            # Plotly names the first axis "x", not "x1".
+            axis = "" if column == 1 else column
             figure.add_annotation(
                 text="Not measured",
-                xref=f"x{column} domain",
-                yref="y domain",
+                xref=f"x{axis} domain",
+                yref=f"y{axis} domain",
                 x=0.5,
                 y=0.5,
                 showarrow=False,
