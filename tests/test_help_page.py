@@ -62,9 +62,12 @@ def test_the_help_page_explains_the_downloads(client: FlaskClient):
     assert "<code>'=&gt;50</code>" in text
 
 
-def test_the_dates_and_times_say_their_form(client: FlaskClient):
-    text = client.get("/query_help").get_data(as_text=True)
-    assert "YYYY-MM-DD;" in text and "YYYY-MM-DDTHH:MM:SSZ" in text
+def test_the_dates_and_times_say_their_form():
+    described = {field.name: field.description for field in fields.FIELDS}
+    assert "YYYY-MM-DD" in described["investigation_date"]
+    for name in ("source_created_at", "source_modified_at"):
+        assert "UTC" in described[name], name
+        assert "YYYY-MM-DDTHH:MM:SSZ" in described[name], name
 
 
 def test_the_map_says_what_the_estimates_are(client: FlaskClient):

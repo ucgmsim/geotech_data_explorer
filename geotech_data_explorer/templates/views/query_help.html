@@ -26,7 +26,7 @@
                 ("max_depth_m > 20", "tests that go deeper than 20 m"),
                 ('investigation_date > "2020-01-01"', "investigations that ended after 1 January 2020"),
                 ("measured_gwl_m.notna()", "tests where the investigation measured the ground water level"),
-                ('vs30_method == "direct"', "tests whose Vs30 was averaged directly from the readings"),
+                ('vs30_method == "direct"', "tests whose Vs profile reaches 30 m, so that Vs30 is its direct average"),
                 ('termination_class in ["target depth", "refusal"]', "soundings that stopped for one of these reasons"),
                 ('suburb.str.contains("Aro", case=False)', 'tests in a suburb with "aro" in its name, whatever the letter case'),
             ] %}
@@ -55,7 +55,7 @@
         <p>A filter such as <code>vs30 &gt; 200</code> leaves out tests with no Vs30. To pick those tests, use <code>vs30_available == False</code>. A histogram leaves out tests with no value and says how many it left out.</p>
         <p>Depths and ground water levels are in metres, and Vs30 is in metres per second. <code>vs30_ln_stddev</code> and <code>foster_2019_vs30_stddev</code> are in natural-log units. Each time of the record is NZGD's, not the day of the investigation.</p>
 
-        <h3>Downloads</h3>
+        <h2>Downloads</h2>
         <p>The CSV files use the column names of the databases. An empty cell means the value is not given. A text cell that begins with <code>=</code>, <code>+</code>, <code>-</code> or <code>@</code> is written with a single quote before it (for example <code>'=&gt;50</code>), so that a spreadsheet does not read it as a formula.</p>
 
         <h2>Words</h2>

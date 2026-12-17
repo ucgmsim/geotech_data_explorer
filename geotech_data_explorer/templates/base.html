@@ -10,7 +10,7 @@
     <!-- Load Plotly -->
     <script src="{{ url_for('views.plotly_js', version=plotly_version) }}"></script>
 
-    <!-- almond.css 1.2.2 (lite), GPL-3.0-or-later: linked, not copied, because of that licence; integrity = openssl dgst -sha384 -binary FILE | openssl base64 -A -->
+    <!-- almond.css 1.2.2 (lite), GPL-3.0-or-later: linked, not copied, because of that licence; integrity = openssl dgst -sha384 -binary <the file served at that address> | openssl base64 -A -->
     <link rel="stylesheet" href="https://unpkg.com/almond.css@1.2.2/dist/almond.lite.min.css" integrity="sha384-Nt5NKCU1Lv20dFln7ifhW/Ts5HTJop8lA5Wattr28kiY43oOySXU21hTtBiadyAM" crossorigin="anonymous">
     
     {% block scripts %}

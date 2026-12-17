@@ -7,45 +7,42 @@ Database (NZGD)](https://nzgd.org.nz/). This repository also contains files for 
 
 ## Local development
 
-The app supports the July 2026 deduplicated CPT/SPT database. See
-[the schema migration notes](docs/schema-migration.md) for schema mappings,
-report and download behaviour, and validation results.
-
-Use Python 3.12 or later. From the repository root:
+Use Python 3.12 or later. The app reads three SQLite databases made by
+`geotech_extract`; [docs/data.md](docs/data.md) describes them, the Vs30 rule,
+what is shown from the source files and the addresses of the app. From the
+repository root:
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -e '.[test]'
-export NZGD_DATABASE_PATH=/path/to/uc_nzgd_v0p8p2_20260709_deduped.db
+export GEOTECH_DATA_DIR=/path/to/folder/with/the/three/databases
 export SECRET_KEY="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+python -m geotech_data_explorer.check_data "$GEOTECH_DATA_DIR" --render
 flask --app geotech_data_explorer:create_app run --host 127.0.0.1
 ```
 
-Open <http://127.0.0.1:5000>. The app opens the database in read-only mode; the
-database can remain outside the checkout. Keep the same secret between runs if
-you want to retain browser sessions.
+The `check_data` line is optional: it says whether the folder can be served.
+Open <http://127.0.0.1:5000>. The app opens the databases in read-only mode; the
+folder can remain outside the checkout. Keep the same secret between runs if you
+want to retain browser sessions.
 
-`NZGD_LAST_RETRIEVAL_DATE` and `NZGD_GEONET_STATIONS_PATH` are optional. Without
-them or the corresponding instance files, the app shows an unknown retrieval
-date and allows you to upload a station overlay. Station files contain longitude,
-latitude, and station name, separated by whitespace or commas. Application
-configuration can also be supplied in `instance/config.py`; see the migration
-notes for keys and precedence.
+`NZGD_GEONET_STATIONS_PATH` is optional. Without it or the corresponding
+instance file, the app allows you to upload a station overlay. Station files
+contain longitude, latitude, and station name, separated by whitespace or
+commas. Application configuration can also be supplied in `instance/config.py`.
 
 Run the checks with:
 
 ```bash
 python -m pytest --cov=geotech_data_explorer --cov-report=term-missing --cov-fail-under=95 tests
-ruff check geotech_data_explorer tests
-ruff format --check geotech_data_explorer tests
+ruff check .
+ruff format --check .
 ```
 
-The tests create small synthetic databases using the current schema; they do not
-need access to the full NZGD database. The map defaults to all reports with
-measurements. Its availability selector can restrict results to reports with or
-without a valid estimate for the chosen correlations. Each record page preserves
-separate reports, including individual profiles and CSV downloads.
+The tests make small made-up databases; they do not need the real ones. To check
+the app once against real databases, set `GEOTECH_REAL_DATA_DIR` to their folder
+before running `tests/test_real_data.py`; it prints counts and timings only.
 
 ## Container image
 

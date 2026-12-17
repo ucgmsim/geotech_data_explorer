@@ -35,5 +35,6 @@ def test_what_was_tidied_stays_tidied() -> None:
         "geotech_data_explorer/working_map_example.py",
         ".github/workflows/coverage.yml",
         ".github/workflows/wiki.yml",
+        "docs/schema-migration.md",
     ):
         assert not (ROOT / gone).exists(), gone
