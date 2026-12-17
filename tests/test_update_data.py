@@ -1,76 +1,46 @@
 """Run update-data on a made-up base folder, with stand-ins for the server.
 
-The scripts run from a copy of a release folder under ``tmp_path``. Their
-``PATH`` holds only the stand-ins below and links to harmless real commands,
-so that a command without a stand-in fails as "not found" and never reaches
-this computer's systemd or Docker. The stand-in service "serves" the folder
+The scripts run from a copy of a release folder under ``tmp_path``, with the
+stand-ins of ``tests/stand_ins.py``: the stand-in service "serves" the folder
 that ``data/current`` named at its last start; the stand-in ``docker run``
 runs the app's own ``check_data`` on the folder it is given.
 """
 
 import hashlib
-import json
 import os
 import shutil
 import signal
 import subprocess
-import sys
-import time
-from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-from builders import make_data_dir
+from stand_ins import (
+    ANCIENT,
+    ANCIENT_BUILD,
+    EARLIER,
+    EARLIER_BUILD,
+    FILES,
+    JOURNAL,
+    MANTLE,
+    NEW,
+    NEW_BUILD,
+    OLD,
+    OLD_BUILD,
+    Machine,
+    Run,
+    links,
+    make_version,
+    snapshot,
+)
 
 pytestmark = pytest.mark.skipif(
     os.name != "posix" or shutil.which("bash") is None,
     reason="update-data uses POSIX shell tools.",
 )
-REPOSITORY = Path(__file__).resolve().parents[1]
-MANTLE = REPOSITORY / "docker/mantle"
 TEMPLATE_BASE = "/mnt/new_data/web_apps/nzgd_map"
 RELEASE_ID = "20261201"
 IMAGE_ID = "sha256:" + "c" * 64
 STATIONS = "geoNet_stats+2023-06-28.ll"
-FILES = ["curated.db", "site_context.db", "vs30_estimates.db"]
-
-# Versions of the data: a folder's name and the build id in its databases.
-ANCIENT, ANCIENT_BUILD = "2026-10-01_gex-0.7.0", "2026-10-01T00:00:00Z-ancient1"
-EARLIER, EARLIER_BUILD = "2026-11-01_gex-0.8.0", "2026-11-01T00:00:00Z-earlier2"
-OLD, OLD_BUILD = "2026-12-01_gex-0.9.0", "2026-12-01T00:00:00Z-old0003"
-NEW, NEW_BUILD = "2027-01-09_gex-1.0.0", "2027-01-09T01:02:03Z-new0004"
-
-# The real commands the scripts may use. Each is harmless here: it works on
-# the files under tmp_path that the scripts name.
-REAL_COMMANDS = [
-    "basename",
-    "bash",
-    "chmod",
-    "cmp",
-    "cp",
-    "dirname",
-    "flock",
-    "ln",
-    "mktemp",
-    "mv",
-    "python3",
-    "readlink",
-    "realpath",
-    "rm",
-    "sha256sum",
-]
-# The commands that would reach the server: never the real ones. The scripts
-# reach Docker only through sudo, so a bare "docker" is not found.
-STAND_INS = [
-    "chown",
-    "curl",
-    "hostname",
-    "id",
-    "journalctl",
-    "sleep",
-    "sudo",
-    "systemctl",
-]
 
 DONE = f"done: the site serves {NEW} (build {NEW_BUILD}); before it served {OLD}"
 PUT_BACK = f"failed: the site did not come up on {NEW}; it serves {OLD} again"
@@ -84,263 +54,15 @@ INTERRUPTED_NOT_BACK = (
     f"failed: interrupted, and the site did not come up on {OLD}: "
     "look at nzgd_map.service"
 )
-JOURNAL = "(the stand-in journal of nzgd_map.service)"
 OLDER = "These older folders are no longer used and may be removed by hand:"
 
-STAND_IN = """\
-import fcntl
-import json
-import os
-import sqlite3
-import subprocess
-import sys
-import time
-from pathlib import Path
 
-STATE = Path(os.environ["NZGD_UPDATE_TEST_STATE"])
-OTHER_IMAGE = "sha256:" + "e" * 64
-OTHER_BUILD = "2099-01-01T00:00:00Z-another"
-CHECK = [
-    "run", "--rm", "--pull", "never", "--network", "none", "--user", "65534:33",
-    "--mount", None, "--entrypoint", "python", None,
-    "-m", "geotech_data_explorer.check_data", "/data", "--render",
-]
-MOUNTS = '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}'
-command = Path(sys.argv[0]).name
-args = sys.argv[1:]
-
-
-def change(update):
-    # Two runs can call stand-ins at once: one change of the state at a time.
-    with open(f"{STATE}.lock", "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        state = json.loads(STATE.read_text())
-        result = update(state)
-        STATE.write_text(json.dumps(state))
-    return result
-
-
-def record(state):
-    state["calls"].append([command, *args])
-    return state
-
-
-def unexpected():
-    change(lambda state: state["unexpected"].append([command, *args]))
-    print(f"stand-in {command}: unexpected call {args}", file=sys.stderr)
-    sys.exit(99)
-
-
-def build_of(folder):
-    uri = Path(folder, "curated.db").resolve().as_uri() + "?mode=ro&immutable=1"
-    connection = sqlite3.connect(uri, uri=True)
-    try:
-        return connection.execute("SELECT build_id FROM build_info").fetchone()[0]
-    finally:
-        connection.close()
-
-
-def wait_if_asked(name):
-    # Where the test asked the N-th call of NAME to wait, make blocked-NAME-N
-    # and wait for the test to make go-NAME-N.
-    def count(state):
-        state["started"][name] = state["started"].get(name, 0) + 1
-        number = state["started"][name]
-        return number if number in state["block"].get(name, []) else None
-
-    number = change(count)
-    if number is None:
-        return
-    (STATE.parent / f"blocked-{name}-{number}").touch()
-    deadline = time.monotonic() + 20
-    while not (STATE.parent / f"go-{name}-{number}").exists():
-        if time.monotonic() > deadline:
-            sys.exit(f"stand-in {name}: nobody let call {number} go on")
-        time.sleep(0.005)
-
-
-def check(state, args):
-    if len(args) != len(CHECK) or any(
-        expected is not None and expected != given
-        for expected, given in zip(CHECK, args)
-    ):
-        unexpected()
-    mount, image = args[9], args[12]
-    head, tail = "type=bind,source=", ",target=/data,readonly"
-    if not (mount.startswith(head) and mount.endswith(tail)) or image != state["image"]:
-        unexpected()
-    folder = mount[len(head):-len(tail)]
-    change(lambda state: state["checked"].append(folder))
-    wait_if_asked("check")
-    if state["check"] == "cannot run":
-        print("docker: Error response from daemon: the stand-in cannot start it.",
-              file=sys.stderr)
-        sys.exit(125)
-    if state["check"] == "ok":
-        print(f"ok: build {build_of(folder)} (a stand-in's answer)")
-        return
-    done = subprocess.run(
-        [state["python"], "-m", "geotech_data_explorer.check_data", folder, "--render"],
-        capture_output=True,
-        text=True,
-        env={**os.environ, "PYTHONPATH": state["repository"]},
-        cwd=state["repository"],
-        check=False,
-    )
-    # In the container the folder is /data.
-    sys.stdout.write(done.stdout.replace(folder, "/data"))
-    sys.stderr.write(done.stderr.replace(folder, "/data"))
-    sys.exit(done.returncode)
-
-
-def inspect(state, form):
-    if not state["active"]:
-        print("Error: No such container: nzgd_map.service", file=sys.stderr)
-        sys.exit(1)
-    if form == "{{.Image}} {{.State.Status}} {{.State.Health.Status}}":
-        def poll(state):
-            if state["starting_polls"]:
-                state["starting_polls"] -= 1
-                return "starting"
-            return state["health"]
-        print(f"{state['running_image']} running {change(poll)}")
-    elif form == MOUNTS:
-        print(state["mount"])
-    else:
-        unexpected()
-
-
-def restart(state):
-    link = Path(state["base"], "data", "current")
-    state["restarts"].append(os.readlink(link) if link.is_symlink() else None)
-    fault = state["start_faults"].pop(0) if state["start_faults"] else "none"
-    if state["every_start_fails"]:
-        fault = "fail"
-    folder = os.path.realpath(link)
-    if fault == "fail" or not os.path.isdir(folder):
-        state["active"] = False
-        return 1
-    state["active"] = True
-    state["health"] = "unhealthy" if fault == "unhealthy" else "healthy"
-    state["running_image"] = OTHER_IMAGE if fault == "other image" else state["image"]
-    state["starting_polls"] = 2 if fault == "slow" else 0
-    if fault != "stale mount":
-        state["mount"] = folder
-    state["build"] = OTHER_BUILD if fault == "other build" else build_of(state["mount"])
-    return 0
-
-
-def copy(state, source, target):
-    wait_if_asked("cp")
-    data = Path(source).read_bytes()
-    if state["cp"] == "half":
-        Path(target).write_bytes(data[: len(data) // 2])
-        print(f"cp: error writing '{target}': No space left on device", file=sys.stderr)
-        sys.exit(1)
-    if state["cp"] == "damage" and Path(source).name == "curated.db":
-        # A page of zeros in the middle: SQLite's own check finds it.
-        middle = len(data) // 2 // 4096 * 4096
-        data = data[:middle] + bytes(4096) + data[middle + 4096:]
-    Path(target).write_bytes(data)
-
-
-state = change(record)
-docker = ["-u", "nzgd_map", "docker", "--host", "unix:///run/user/1010/docker.sock"]
-if command == "id" and args == ["-u"]:
-    print(state["uid"])
-elif command == "hostname" and args == ["-s"]:
-    print(state["hostname"])
-elif command == "sudo" and args[:5] == docker and args[5:6] == ["run"]:
-    check(state, args[5:])
-elif command == "sudo" and args[:5] == docker and args[5:8] == [
-    "container", "inspect", "--format"
-] and args[9:] == ["nzgd_map.service"]:
-    inspect(state, args[8])
-elif command == "systemctl" and args == ["restart", "nzgd_map.service"]:
-    wait_if_asked("restart")
-    if change(restart):
-        print("Job for nzgd_map.service failed.", file=sys.stderr)
-        sys.exit(1)
-elif command == "systemctl" and args == ["reset-failed", "nzgd_map.service"]:
-    pass
-elif command == "systemctl" and args == ["is-active", "--quiet", "nzgd_map.service"]:
-    sys.exit(0 if state["active"] else 3)
-elif command == "curl" and args[-1:] == ["http://127.0.0.1:7777/nzgd/health"]:
-    if not state["active"]:
-        print("curl: (7) Failed to connect to 127.0.0.1 port 7777", file=sys.stderr)
-        sys.exit(7)
-    print(json.dumps({"status": "ok", "build_id": state["build"]}))
-elif command == "journalctl" and args == [
-    "-u", "nzgd_map.service", "-n", "40", "--no-pager"
-]:
-    link = Path(state["base"], "data", "current")
-    change(lambda state: state["journal_saw"].append(os.readlink(link)))
-    print("(the stand-in journal of nzgd_map.service)")
-elif command == "chown" and args[:2] == ["--", "root:root"]:
-    pass
-elif command == "sleep":
-    pass
-elif command in state["pass_through"]:
-    # Recorded above; the real command does the work.
-    os.execv(state["pass_through"][command], [command, *args])
-elif command == "cp" and len(args) == 3 and args[0] == "--":
-    copy(state, args[1], args[2])
-else:
-    unexpected()
-"""
-
-
-def make_version(folder: Path, build_id: str, **stamps: object) -> Path:
-    """Make a folder of made-up databases that are all of one build."""
-    return make_data_dir(
-        folder,
-        curated_build_id=build_id,
-        context_build_id=build_id,
-        vs30_build_id=build_id,
-        vs30_curated_build_id=build_id,
-        **stamps,
-    )
-
-
-def snapshot(folder: Path) -> dict[str, tuple[int, int, int]]:
-    """Each entry of a folder (and the folder) with its mode, size and time."""
-    entries = {".": folder.stat()}
-    entries.update({path.name: path.stat() for path in folder.iterdir()})
-    return {
-        name: (found.st_mode, found.st_size, found.st_mtime_ns)
-        for name, found in entries.items()
-    }
-
-
-@dataclass
-class Run:
-    """What a run of the script said and did."""
-
-    returncode: int
-    output: str
-    state: dict
-
-    @property
-    def lines(self) -> list[str]:
-        return self.output.splitlines()
-
-    @property
-    def last(self) -> str:
-        return self.lines[-1] if self.lines else ""
-
-    def calls(self, command: str) -> list[list[str]]:
-        return [call[1:] for call in self.state["calls"] if call[0] == command]
-
-    def restarts(self) -> int:
-        return self.calls("systemctl").count(["restart", "nzgd_map.service"])
-
-
-class Site:
+class Site(Machine):
     """A base folder as Mantle has it, a release, the source and the stand-ins."""
 
     def __init__(self, tmp_path: Path) -> None:
-        self.folder = tmp_path.resolve()
-        self.base = self.folder / "base"
+        folder = tmp_path.resolve()
+        self.base = folder / "base"
         self.data = self.base / "data"
         self.data.mkdir(parents=True)
         for name, build in [(EARLIER, EARLIER_BUILD), (OLD, OLD_BUILD)]:
@@ -348,42 +70,19 @@ class Site:
         (self.data / "current").symlink_to(OLD)
         (self.data / "previous").symlink_to(EARLIER)
         (self.data / STATIONS).write_text("172.63 -43.53 STATION\n")
-        self.source = make_version(self.folder / "upload" / NEW, NEW_BUILD)
-        self.unit = self.folder / "unit" / "nzgd_map.service"
+        self.source = make_version(folder / "upload" / NEW, NEW_BUILD)
+        self.unit = folder / "unit" / "nzgd_map.service"
         self.release = self.base / "releases" / RELEASE_ID
         self.make_release()
-        self.bin = self.folder / "bin"
-        self.make_bin()
-        self.state_path = self.folder / "state.json"
-        self.state_path.write_text(
-            json.dumps(
-                {
-                    "calls": [],
-                    "unexpected": [],
-                    "uid": "0",
-                    "hostname": "mantle",
-                    "base": str(self.base),
-                    "image": IMAGE_ID,
-                    "python": sys.executable,
-                    "repository": str(REPOSITORY),
-                    "active": True,
-                    "health": "healthy",
-                    "running_image": IMAGE_ID,
-                    "mount": str(self.data / OLD),
-                    "build": OLD_BUILD,
-                    "starting_polls": 0,
-                    "start_faults": [],
-                    "every_start_fails": False,
-                    "restarts": [],
-                    "checked": [],
-                    "check": "ok",
-                    "cp": "copy",
-                    "block": {},
-                    "started": {},
-                    "pass_through": {},
-                    "journal_saw": [],
-                }
-            )
+        super().__init__(
+            folder,
+            base=str(self.base),
+            unit=str(self.unit),
+            loaded_unit=self.unit.read_text(),
+            images=[IMAGE_ID],
+            running_image=IMAGE_ID,
+            mount=str(self.data / OLD),
+            build=OLD_BUILD,
         )
 
     def make_release(self) -> None:
@@ -419,45 +118,6 @@ class Site:
         shutil.copy(self.release / "nzgd_map.service", self.unit)
         (self.base / "update-data").symlink_to(f"releases/{RELEASE_ID}/update-data.sh")
 
-    def make_bin(self) -> None:
-        """Put the stand-ins and the links to the real commands in one folder."""
-        self.bin.mkdir()
-        for name in REAL_COMMANDS:
-            found = shutil.which(name, path="/usr/bin:/bin")
-            assert found, f"{name} is not on this computer"
-            (self.bin / name).symlink_to(found)
-        for name in STAND_INS:
-            self.stand_in(name)
-
-    def stand_in(self, name: str) -> None:
-        """Put the stand-in in the place of a command."""
-        path = self.bin / name
-        path.unlink(missing_ok=True)
-        path.write_text(f"#!{sys.executable} -S\n" + STAND_IN)
-        path.chmod(0o755)
-
-    def record(self, name: str) -> None:
-        """Record the calls of a real command, which still does the work."""
-        found = os.readlink(self.bin / name)
-        self.stand_in(name)
-        state = self.state()
-        self.set(pass_through={**state["pass_through"], name: found})
-
-    def set(self, **options: object) -> None:
-        state = json.loads(self.state_path.read_text())
-        state.update(options)
-        self.state_path.write_text(json.dumps(state))
-
-    def state(self) -> dict:
-        return json.loads(self.state_path.read_text())
-
-    def environment(self, extra: dict[str, str] | None = None) -> dict[str, str]:
-        return {
-            "PATH": str(self.bin),
-            "NZGD_UPDATE_TEST_STATE": str(self.state_path),
-            **(extra or {}),
-        }
-
     def command(self, arguments: tuple[str, ...]) -> list[str]:
         return [str(self.base / "update-data"), *arguments]
 
@@ -469,62 +129,14 @@ class Site:
         **options: object,
     ) -> Run:
         """Run update-data to its end; its output is standard output and error."""
-        self.set(**options)
-        done = subprocess.run(
-            self.command(arguments),
-            env=self.environment(extra),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            timeout=60,
-            check=False,
-            cwd=cwd or self.folder,
-        )
-        return self.result(done.returncode, done.stdout)
-
-    def result(self, returncode: int, output: str) -> Run:
-        run = Run(returncode, output, self.state())
-        assert "command not found" not in output, output
-        assert not run.state["unexpected"], run.state["unexpected"]
-        return run
+        return self.execute(self.command(arguments), cwd=cwd, extra=extra, **options)
 
     def start(self, *arguments: str, **options: object) -> subprocess.Popen:
         """Start update-data in a session of its own, as a terminal would."""
-        self.set(**options)
-        return subprocess.Popen(
-            self.command(arguments),
-            env=self.environment(),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            cwd=self.folder,
-            start_new_session=True,
-        )
-
-    def finish(self, process: subprocess.Popen) -> Run:
-        output, _ = process.communicate(timeout=60)
-        return self.result(process.returncode, output)
-
-    def wait_until_blocked(
-        self, name: str, process: subprocess.Popen, number: int = 1
-    ) -> None:
-        deadline = time.monotonic() + 20
-        while not (self.folder / f"blocked-{name}-{number}").exists():
-            if process.poll() is not None:
-                pytest.fail(f"the script ended first: {process.communicate()[0]}")
-            assert time.monotonic() < deadline, f"{name} {number} never began"
-            time.sleep(0.005)
-
-    def release_block(self, name: str, number: int = 1) -> None:
-        (self.folder / f"go-{name}-{number}").touch()
+        return self.launch(self.command(arguments), **options)
 
     def links(self) -> dict[str, str | None]:
-        return {
-            name: os.readlink(self.data / name)
-            if (self.data / name).is_symlink()
-            else None
-            for name in ["current", "previous"]
-        }
+        return links(self.data)
 
     def leftovers(self) -> list[str]:
         return sorted(path.name for path in self.data.glob(".incoming.*"))

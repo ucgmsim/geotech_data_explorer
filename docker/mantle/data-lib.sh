@@ -1,7 +1,8 @@
 # shellcheck shell=bash
 # The steps that place, check and switch a version of the databases, shared by
-# update-data.sh and install-public.sh. Sourcing this file only defines
-# functions. It has no guard of its own: its caller runs as root on Mantle.
+# update-data.sh, install-public.sh and rollback-public.sh. Sourcing this file
+# only defines functions. It has no guard of its own: its caller runs as root
+# on Mantle.
 #
 # The caller sets, before it calls a function:
 #   data_base    the app's folder: /mnt/new_data/web_apps/nzgd_map
@@ -260,14 +261,11 @@ except (ValueError, KeyError, TypeError):
 ' "$answer"
 }
 
-# Wait until the site serves FOLDER, then print its build id. That is: the
-# service is active; its container runs the release's image and is healthy;
-# the container's /data is FOLDER (two folders can hold one build); and the
-# health address answers with FOLDER's build id (not another container's).
-data_serves() {  # FOLDER
-    local folder build state mount served deadline=$((SECONDS + 240))
-    folder=$(realpath -e -- "$1") || return 1
-    build=$(data_build_id "$folder") || return 1
+# Wait until the service is active and its container runs data_image and is
+# healthy: up to 240 seconds, while systemd starts it. An older release, on
+# another base, has no more than this to show that it is up.
+data_healthy() {
+    local state deadline=$((SECONDS + 240))
     while :; do
         state=""
         if systemctl is-active --quiet nzgd_map.service; then
@@ -276,7 +274,7 @@ data_serves() {  # FOLDER
                 nzgd_map.service 2>/dev/null) || state=""
         fi
         case $state in
-            "$data_image running healthy") break ;;
+            "$data_image running healthy") return 0 ;;
             *' running healthy')
                 echo "The container runs another image: ${state%% *}." >&2
                 return 1 ;;
@@ -291,6 +289,17 @@ data_serves() {  # FOLDER
         fi
         sleep 2
     done
+}
+
+# Wait until the site serves FOLDER, then print its build id. That is: the
+# service is active; its container runs the release's image and is healthy;
+# the container's /data is FOLDER (two folders can hold one build); and the
+# health address answers with FOLDER's build id (not another container's).
+data_serves() {  # FOLDER
+    local folder build mount served
+    folder=$(realpath -e -- "$1") || return 1
+    build=$(data_build_id "$folder") || return 1
+    data_healthy || return 1
     mount=$("${data_docker[@]}" container inspect \
         --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}' \
         nzgd_map.service) || return 1
