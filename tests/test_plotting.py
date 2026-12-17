@@ -624,6 +624,21 @@ def test_the_hover_text_gives_the_value_its_unit_and_the_depth(data_dir: Path):
     assert p0.hovertemplate == "p0 = %{x:.1f} kPa at %{y:.2f} m<extra></extra>"
 
 
+def test_nothing_but_the_bar_stands_between_the_bounds(data_dir: Path):
+    with data.open_data(data_dir) as conn:
+        readings = queries.velocity_readings(conn, 40000002)
+    figure = plotting.velocity_figure(readings, "S")
+    _, bounds = figure.data
+    # A mark at the middle of the bounds could be read as a second velocity:
+    # the marker is a stroke along the bar, no wider than 2 pixels.
+    assert bounds.marker.symbol == "line-ew"
+    assert bounds.marker.size <= 2
+    assert bounds.marker.line.color == bounds.error_x.color
+    # The key draws its symbols at a size of their own, so that it still
+    # shows a stroke of the bar's colour.
+    assert figure.layout.legend.itemsizing == "constant"
+
+
 @pytest.mark.parametrize(
     ("lower", "upper", "bar"),
     [

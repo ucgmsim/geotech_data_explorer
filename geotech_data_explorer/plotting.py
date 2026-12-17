@@ -528,11 +528,13 @@ def velocity_figure(readings: pd.DataFrame, wave_type: str) -> go.Figure:
                 y=depth[bounded],
                 mode="markers",
                 name="Bounds given by the file",
-                # A thin upright tick at the middle of the bounds, which
-                # leaves the marker of a velocity beneath it in sight.
+                # Nothing but the bar stands between the bounds: a mark at
+                # their middle could be read as a second velocity. The marker
+                # is a stroke along the bar, 1 pixel long; the key draws it
+                # at a size of its own (itemsizing below).
                 marker={
-                    "symbol": "line-ns-open",
-                    "size": 12,
+                    "symbol": "line-ew",
+                    "size": 1,
                     "line": {"color": SERIES_COLOURS[1], "width": 2},
                 },
                 error_x={
@@ -558,8 +560,14 @@ def velocity_figure(readings: pd.DataFrame, wave_type: str) -> go.Figure:
         )
     figure.update_xaxes(title_text=f"{wave_type}-wave velocity (m/s)")
     figure.update_yaxes(autorange="reversed", title_text="Depth (m)")
-    # The top margin keeps the key clear of Plotly's buttons above it.
-    figure.update_layout(margin={"l": 60, "r": 10, "t": 40, "b": 40}, height=500)
+    # The top margin keeps the key clear of Plotly's buttons above it. The key
+    # draws each symbol at a size of its own, so that the 1-pixel marker of
+    # the bounds shows there as a stroke of the bar's colour.
+    figure.update_layout(
+        margin={"l": 60, "r": 10, "t": 40, "b": 40},
+        height=500,
+        legend={"itemsizing": "constant"},
+    )
     return figure
 
 
