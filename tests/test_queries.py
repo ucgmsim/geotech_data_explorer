@@ -440,3 +440,50 @@ def test_with_no_such_tests_the_other_tests_are_an_empty_frame(data_dir: Path):
     assert empty.empty
     assert list(empty.columns) == list(tests.columns)
     assert empty.dtypes.to_dict() == tests.dtypes.to_dict()
+
+
+def _empty_the_readings(data_dir: Path, table: str, column: str, test_id: int) -> None:
+    with sqlite3.connect(data_dir / "curated.db") as writable:
+        writable.execute(f"DELETE FROM {table} WHERE {column} = ?", (test_id,))
+
+
+@pytest.mark.parametrize(
+    "table, column, test_id",
+    [
+        ("velocity_reading", "velocity_profile_id", 40000003),
+        ("dilatometer_reading", "dilatometer_id", 50000002),
+    ],
+)
+def test_a_test_with_no_readings_still_has_a_row(
+    data_dir: Path, table: str, column: str, test_id: int
+):
+    with data.open_data(data_dir) as conn:
+        tests = queries.map_tests(conn, *DEFAULTS)
+    _empty_the_readings(data_dir, table, column, test_id)
+    with data.open_data(data_dir) as conn:
+        others = queries.other_tests(conn)
+        profiles = queries.velocity_profiles(conn, 10000007)
+        dilatometers = queries.dilatometers(conn, 10000007)
+    assert len(others) == 5
+    row = others.set_index("test_id").loc[test_id]
+    assert row["reading_count"] == 0
+    assert math.isnan(row["min_depth_m"]) and math.isnan(row["max_depth_m"])
+    assert others.dtypes.to_dict() == tests.dtypes.to_dict()
+    page = profiles if test_id == 40000003 else dilatometers
+    page_row = page.set_index(page.columns[0]).loc[test_id]
+    assert page_row["reading_count"] == 0 and math.isnan(page_row["min_depth_m"])
+
+
+def test_a_velocity_profile_of_a_record_with_a_borehole_is_named_by_the_borehole(
+    data_dir: Path,
+):
+    with sqlite3.connect(data_dir / "curated.db") as writable:
+        writable.execute(
+            "UPDATE velocity_profile SET record_id = 10000002 "
+            "WHERE velocity_profile_id = 40000001"
+        )
+    with data.open_data(data_dir) as conn:
+        others = queries.other_tests(conn)
+        expected = queries.record(conn, 1002)["record_name"]
+    assert expected == "BH_1002"
+    assert others.set_index("test_id").loc[40000001, "record_name"] == "BH_1002"

@@ -105,26 +105,42 @@ _RECORD_NAME_SQL = """
     END || '_' || CAST(r.source_record_id AS INTEGER) AS record_name
 """
 
-_VELOCITY_SQL = f"""
-SELECT {_RECORD_COLUMNS}, {_RECORD_NAME_SQL},
-    CASE v.wave_type WHEN 'S' THEN 'VS' ELSE 'VP' END AS type_prefix,
-    'velocity_profile' AS test_kind,
-    v.velocity_profile_id AS test_id, NULL AS cpt_id, NULL AS borehole_id,
-    v.source_file, s.min_depth_m, s.max_depth_m, s.reading_count,
-    NULL AS measured_gwl_m, NULL AS measured_gwl_kind, NULL AS assumed_gwl_m,
-    NULL AS assumed_gwl_kind, NULL AS predrill_depth_m, NULL AS collapse_depth_m,
-    NULL AS cone_area_ratio, NULL AS termination_class,
-    NULL AS hammer_efficiency_percent, NULL AS borehole_diameter_mm,
-    NULL AS casing_diameter_mm
-FROM velocity_profile v
-JOIN (
+# The count of readings and the least and greatest depth of each velocity
+# profile and each dilatometer test, as one piece of SQL for the map and the
+# record page. A reading at a point has its depth in both the top and the bottom.
+_VELOCITY_SUMMARY_SQL = """
     SELECT velocity_profile_id,
            min(coalesce(top_depth_m, depth_m)) AS min_depth_m,
            max(coalesce(bottom_depth_m, depth_m)) AS max_depth_m,
            count(*) AS reading_count
     FROM velocity_reading
     GROUP BY velocity_profile_id
-) s ON s.velocity_profile_id = v.velocity_profile_id
+"""
+
+_DILATOMETER_SUMMARY_SQL = """
+    SELECT dilatometer_id,
+           min(depth_m) AS min_depth_m,
+           max(depth_m) AS max_depth_m,
+           count(*) AS reading_count
+    FROM dilatometer_reading
+    GROUP BY dilatometer_id
+"""
+
+_VELOCITY_SQL = f"""
+SELECT {_RECORD_COLUMNS}, {_RECORD_NAME_SQL},
+    CASE v.wave_type WHEN 'S' THEN 'VS' ELSE 'VP' END AS type_prefix,
+    'velocity_profile' AS test_kind,
+    v.velocity_profile_id AS test_id, NULL AS cpt_id, NULL AS borehole_id,
+    v.source_file, s.min_depth_m, s.max_depth_m,
+    coalesce(s.reading_count, 0) AS reading_count,
+    NULL AS measured_gwl_m, NULL AS measured_gwl_kind, NULL AS assumed_gwl_m,
+    NULL AS assumed_gwl_kind, NULL AS predrill_depth_m, NULL AS collapse_depth_m,
+    NULL AS cone_area_ratio, NULL AS termination_class,
+    NULL AS hammer_efficiency_percent, NULL AS borehole_diameter_mm,
+    NULL AS casing_diameter_mm
+FROM velocity_profile v
+LEFT JOIN ({_VELOCITY_SUMMARY_SQL}) s
+    ON s.velocity_profile_id = v.velocity_profile_id
 JOIN record r ON r.record_id = v.record_id
 {_CONTEXT_JOINS}
 WHERE r.source = 'nzgd'
@@ -134,20 +150,15 @@ _DILATOMETER_SQL = f"""
 SELECT {_RECORD_COLUMNS}, {_RECORD_NAME_SQL},
     'DMT' AS type_prefix, 'dilatometer' AS test_kind,
     d.dilatometer_id AS test_id, NULL AS cpt_id, NULL AS borehole_id,
-    d.source_file, s.min_depth_m, s.max_depth_m, s.reading_count,
+    d.source_file, s.min_depth_m, s.max_depth_m,
+    coalesce(s.reading_count, 0) AS reading_count,
     d.measured_gwl_m, d.measured_gwl_kind, d.assumed_gwl_m, d.assumed_gwl_kind,
     d.predrill_depth_m, d.collapse_depth_m, NULL AS cone_area_ratio,
     NULL AS termination_class, NULL AS hammer_efficiency_percent,
     NULL AS borehole_diameter_mm, NULL AS casing_diameter_mm
 FROM dilatometer d
-JOIN (
-    SELECT dilatometer_id,
-           min(depth_m) AS min_depth_m,
-           max(depth_m) AS max_depth_m,
-           count(*) AS reading_count
-    FROM dilatometer_reading
-    GROUP BY dilatometer_id
-) s ON s.dilatometer_id = d.dilatometer_id
+LEFT JOIN ({_DILATOMETER_SUMMARY_SQL}) s
+    ON s.dilatometer_id = d.dilatometer_id
 JOIN record r ON r.record_id = d.record_id
 {_CONTEXT_JOINS}
 WHERE r.source = 'nzgd'
@@ -444,17 +455,15 @@ def velocity_profiles(conn: sqlite3.Connection, record_id: int) -> pd.DataFrame:
         reading at a point is both); empty if the record has none.
     """
     found = pd.read_sql_query(
-        """
+        f"""
         SELECT v.velocity_profile_id, v.wave_type, v.depth_kind,
             v.sounding_match, v.source_file,
-            count(r.reading_number) AS reading_count,
-            min(coalesce(r.top_depth_m, r.depth_m)) AS min_depth_m,
-            max(coalesce(r.bottom_depth_m, r.depth_m)) AS max_depth_m
+            coalesce(s.reading_count, 0) AS reading_count,
+            s.min_depth_m, s.max_depth_m
         FROM velocity_profile v
-        LEFT JOIN velocity_reading r
-            ON r.velocity_profile_id = v.velocity_profile_id
+        LEFT JOIN ({_VELOCITY_SUMMARY_SQL}) s
+            ON s.velocity_profile_id = v.velocity_profile_id
         WHERE v.record_id = ?
-        GROUP BY v.velocity_profile_id
         ORDER BY v.velocity_profile_id
         """,
         conn,
@@ -516,17 +525,17 @@ def dilatometers(conn: sqlite3.Connection, record_id: int) -> pd.DataFrame:
         shallowest and deepest depth; empty if the record has none.
     """
     found = pd.read_sql_query(
-        """
+        f"""
         SELECT d.dilatometer_id, d.sounding_match, d.source_file,
-            count(r.reading_number) AS reading_count,
-            min(r.depth_m) AS min_depth_m, max(r.depth_m) AS max_depth_m,
+            coalesce(s.reading_count, 0) AS reading_count,
+            s.min_depth_m, s.max_depth_m,
             d.membrane_calibration_a_kpa, d.membrane_calibration_b_kpa,
             d.measured_gwl_m, d.measured_gwl_kind, d.assumed_gwl_m,
             d.assumed_gwl_kind, d.collapse_depth_m, d.predrill_depth_m
         FROM dilatometer d
-        LEFT JOIN dilatometer_reading r ON r.dilatometer_id = d.dilatometer_id
+        LEFT JOIN ({_DILATOMETER_SUMMARY_SQL}) s
+            ON s.dilatometer_id = d.dilatometer_id
         WHERE d.record_id = ?
-        GROUP BY d.dilatometer_id
         ORDER BY d.dilatometer_id
         """,
         conn,
