@@ -3,10 +3,17 @@
 set -euo pipefail
 service_release=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 source "$service_release/deployment.env"
-service_base=/mnt/mantle_data/nzgd_map
+service_base=${NZGD_MAP_BASE:-}
+[[ -n "$service_base" ]] || { echo "NZGD_MAP_BASE is empty in $service_release/deployment.env." >&2; exit 1; }
 service_name=nzgd_map.service
 service_label=org.quakecore.nzgd-map.service
 service_docker=(docker --host unix:///run/user/1010/docker.sock)
+
+# The folder that data/current names now. A container keeps the folder it was
+# given, even if the link is switched later; the next start takes the new one.
+data_folder() {
+    realpath -e -- "$service_base/data/current" 2>/dev/null && [[ -d "$service_base/data/current" ]]
+}
 
 wait_for_docker() {
     local deadline=$((SECONDS + 90))
@@ -39,19 +46,21 @@ cleanup_container() {
 
 case "${1:-}" in
     prepare)
+        data_folder >/dev/null || { echo "The data folder that data/current names is missing." >&2; exit 1; }
         wait_for_docker
         [[ $("${service_docker[@]}" image inspect --format '{{.Id}}' "$NZGD_MAP_IMAGE_ID") == "$NZGD_MAP_IMAGE_ID" ]]
         cleanup_container
         ;;
     run)
+        service_data=$(data_folder) || { echo "The data folder that data/current names is missing." >&2; exit 1; }
         exec "${service_docker[@]}" run --rm --pull never \
             --name "$service_name" --label "$service_label=$service_name" \
             --publish 7777:80 \
             --log-driver local --log-opt max-size=10m --log-opt max-file=3 \
             --env-file "$service_base/runtime/container.env" \
-            --env NZGD_DATABASE_PATH=/data/nzgd.db \
-            --mount "type=bind,source=$service_base/$NZGD_MAP_DATABASE_NAME,target=/data/nzgd.db,readonly" \
-            --mount "type=bind,source=$service_base/$NZGD_MAP_STATIONS_NAME,target=/data/geonet.ll,readonly" \
+            --env GEOTECH_DATA_DIR=/data \
+            --mount "type=bind,source=$service_data,target=/data,readonly" \
+            --mount "type=bind,source=$service_base/data/$NZGD_MAP_STATIONS_NAME,target=/stations/geonet.ll,readonly" \
             --mount "type=bind,source=$service_release/config.py,target=/usr/local/var/geotech_data_explorer-instance/config.py,readonly" \
             "$NZGD_MAP_IMAGE_ID"
         ;;

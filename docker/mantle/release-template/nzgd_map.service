@@ -1,0 +1,28 @@
+[Unit]
+Description=NZGD Map service
+Wants=network-online.target user@1010.service
+# The new drive is a ZFS drive. systemd mounts it through zfs-mount.service and
+# not through a mount unit of its own; a unit that names a service that is not
+# there is accepted.
+After=network-online.target user@1010.service zfs-mount.service
+RequiresMountsFor=/mnt/new_data/web_apps/nzgd_map
+# Retry after Docker becomes available, including after a delayed boot.
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=nzgd_map
+Group=nzgd_map
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStartPre=/mnt/new_data/web_apps/nzgd_map/releases/@RELEASE_ID@/container-service.sh prepare
+ExecStart=/mnt/new_data/web_apps/nzgd_map/releases/@RELEASE_ID@/container-service.sh run
+ExecStartPost=/mnt/new_data/web_apps/nzgd_map/releases/@RELEASE_ID@/container-service.sh healthy
+ExecStop=-/mnt/new_data/web_apps/nzgd_map/releases/@RELEASE_ID@/container-service.sh stop
+ExecStopPost=-/mnt/new_data/web_apps/nzgd_map/releases/@RELEASE_ID@/container-service.sh cleanup
+TimeoutStartSec=240
+TimeoutStopSec=60
+Restart=always
+RestartSec=15
+
+[Install]
+WantedBy=default.target

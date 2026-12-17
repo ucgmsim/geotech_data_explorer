@@ -13,16 +13,47 @@ pytestmark = pytest.mark.skipif(
     os.name != "posix" or shutil.which("bash") is None,
     reason="The deployment service uses POSIX shell tools.",
 )
-RELEASE = Path(__file__).resolve().parents[1] / "docker/mantle"
-IMAGE_ID = dict(
-    line.split("=", 1)
-    for line in (RELEASE / "deployment.env").read_text().splitlines()
-    if line and not line.startswith("#")
-)["NZGD_MAP_IMAGE_ID"]
+MANTLE = Path(__file__).resolve().parents[1] / "docker/mantle"
+IMAGE_ID = "sha256:" + "c" * 64
+VERSION = "20261201"
+TEMPLATE_BASE = "/mnt/new_data/web_apps/nzgd_map"
 
 
 @pytest.fixture
-def service_stub(tmp_path: Path):
+def base(tmp_path: Path) -> Path:
+    """A base folder as the server has it: a version of the data and a link."""
+    base = (tmp_path / "base").resolve()
+    version = base / "data" / VERSION
+    version.mkdir(parents=True)
+    for name in ("curated.db", "site_context.db", "vs30_estimates.db"):
+        (version / name).touch()
+    (base / "data" / "current").symlink_to(VERSION)
+    (base / "data" / "geoNet_stats+2023-06-28.ll").touch()
+    return base
+
+
+@pytest.fixture
+def release(tmp_path: Path, base: Path) -> Path:
+    """A release folder with a copy of the helper and a deployment.env."""
+    release = base / "releases" / "20261201"
+    release.mkdir(parents=True)
+    shutil.copy(MANTLE / "container-service.sh", release)
+    text = (MANTLE / "release-template/deployment.env").read_text()
+    for name, value in {
+        "@RELEASE_ID@": "20261201",
+        "@IMAGE_ID@": IMAGE_ID,
+        "@PREVIOUS_RELEASE_ID@": "20261006",
+        "@PREVIOUS_IMAGE_ID@": "sha256:" + "d" * 64,
+        "@PREVIOUS_BASE@": str(base),
+        TEMPLATE_BASE: str(base),
+    }.items():
+        text = text.replace(name, value)
+    (release / "deployment.env").write_text(text)
+    return release
+
+
+@pytest.fixture
+def service_stub(tmp_path: Path, release: Path):
     executable = tmp_path / "docker"
     executable.write_text(
         """#!/usr/bin/env python3
@@ -83,7 +114,7 @@ sys.exit(result)
             "NZGD_MANTLE_TEST_STATE": str(state_path),
         }
         result = subprocess.run(
-            ["bash", str(RELEASE / "container-service.sh"), action],
+            ["bash", str(release / "container-service.sh"), action],
             env=environment,
             capture_output=True,
             text=True,
@@ -127,7 +158,7 @@ def test_previous_owned_container_is_cleaned_before_start(service_stub: Callable
 
 
 def test_run_uses_pinned_image_read_only_mounts_and_private_key_file(
-    service_stub: Callable,
+    service_stub: Callable, base: Path
 ):
     result, state = service_stub("run")
     assert result.returncode == 0, result.stderr
@@ -135,19 +166,47 @@ def test_run_uses_pinned_image_read_only_mounts_and_private_key_file(
     assert command[-1] == IMAGE_ID
     assert command[command.index("--pull") + 1] == "never"
     assert command[command.index("--publish") + 1] == "7777:80"
-    assert (
-        command[command.index("--env-file") + 1]
-        == "/mnt/mantle_data/nzgd_map/runtime/container.env"
+    assert command[command.index("--env-file") + 1] == str(
+        base / "runtime/container.env"
     )
+    assert "GEOTECH_DATA_DIR=/data" in command
+    assert not any("nzgd.db" in part for part in command)
     mounts = [command[i + 1] for i, part in enumerate(command) if part == "--mount"]
     assert len(mounts) == 3
     assert all(mount.endswith(",readonly") for mount in mounts)
-    assert any("target=/data/nzgd.db," in mount for mount in mounts)
-    assert any("target=/data/geonet.ll," in mount for mount in mounts)
+    # The container gets the folder that the link names, not the link.
+    assert f"type=bind,source={base / 'data' / VERSION},target=/data,readonly" in mounts
+    assert (
+        f"type=bind,source={base / 'data/geoNet_stats+2023-06-28.ll'},"
+        "target=/stations/geonet.ll,readonly"
+    ) in mounts
     assert any(
         "target=/usr/local/var/geotech_data_explorer-instance/config.py," in mount
         for mount in mounts
     )
+
+
+def test_a_missing_data_link_stops_prepare(service_stub: Callable, base: Path):
+    (base / "data/current").unlink()
+    result, state = service_stub("prepare")
+    assert result.returncode != 0
+    assert "The data folder that data/current names is missing." in result.stderr
+    assert not any(call[:2] == ["container", "rm"] for call in state["calls"])
+
+
+def test_an_empty_base_stops_every_action(service_stub: Callable, release: Path):
+    path = release / "deployment.env"
+    lines = path.read_text().splitlines()
+    path.write_text(
+        "\n".join(
+            "NZGD_MAP_BASE=" if line.startswith("NZGD_MAP_BASE=") else line
+            for line in lines
+        )
+    )
+    result, state = service_stub("run")
+    assert result.returncode != 0
+    assert "NZGD_MAP_BASE" in result.stderr
+    assert state["calls"] == []
 
 
 def test_health_waits_for_a_successful_application_check(service_stub: Callable):

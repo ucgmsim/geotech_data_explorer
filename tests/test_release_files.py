@@ -1,0 +1,157 @@
+"""Write the files of a release from its ids, and check systemd accepts the unit."""
+
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+pytestmark = pytest.mark.skipif(
+    os.name != "posix" or shutil.which("bash") is None,
+    reason="The release scripts use POSIX shell tools.",
+)
+MANTLE = Path(__file__).resolve().parents[1] / "docker/mantle"
+BASE = "/mnt/new_data/web_apps/nzgd_map"
+RELEASE_ID = "20261201"
+IMAGE_ID = "sha256:" + "a" * 64
+PREVIOUS_RELEASE_ID = "20261006"
+PREVIOUS_IMAGE_ID = "sha256:" + "b" * 64
+IDS = [RELEASE_ID, IMAGE_ID, PREVIOUS_RELEASE_ID, PREVIOUS_IMAGE_ID]
+
+
+@pytest.fixture
+def mantle(tmp_path: Path) -> Path:
+    """A copy of the script and the template, as in a checkout."""
+    folder = tmp_path / "repo/docker/mantle"
+    folder.mkdir(parents=True)
+    shutil.copy(MANTLE / "make-release-files.sh", folder)
+    shutil.copytree(MANTLE / "release-template", folder / "release-template")
+    return folder
+
+
+def make(mantle: Path, *arguments: str, cwd: Path | None = None):
+    return subprocess.run(
+        ["bash", str(mantle / "make-release-files.sh"), *arguments],
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+        cwd=cwd,
+    )
+
+
+def env_of(path: Path) -> dict[str, str]:
+    return dict(
+        line.split("=", 1)
+        for line in path.read_text().splitlines()
+        if line and not line.startswith("#")
+    )
+
+
+def test_the_files_of_a_release_are_written(mantle: Path, tmp_path: Path):
+    result = make(mantle, *IDS, cwd=tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[-1] == (
+        "done: wrote docker/mantle/releases/20261201; read both files, then commit them"
+    )
+    folder = mantle / "releases" / RELEASE_ID
+    assert sorted(path.name for path in folder.iterdir()) == [
+        "deployment.env",
+        "nzgd_map.service",
+    ]
+    env = env_of(folder / "deployment.env")
+    assert list(env) == [
+        "NZGD_MAP_RELEASE_ID",
+        "NZGD_MAP_IMAGE_ID",
+        "NZGD_MAP_PREVIOUS_RELEASE_ID",
+        "NZGD_MAP_PREVIOUS_IMAGE_ID",
+        "NZGD_MAP_BASE",
+        "NZGD_MAP_PREVIOUS_BASE",
+        "NZGD_MAP_STATIONS_NAME",
+    ]
+    assert env["NZGD_MAP_RELEASE_ID"] == RELEASE_ID
+    assert env["NZGD_MAP_IMAGE_ID"] == IMAGE_ID
+    assert env["NZGD_MAP_PREVIOUS_RELEASE_ID"] == PREVIOUS_RELEASE_ID
+    assert env["NZGD_MAP_PREVIOUS_IMAGE_ID"] == PREVIOUS_IMAGE_ID
+    assert env["NZGD_MAP_BASE"] == BASE
+    assert env["NZGD_MAP_PREVIOUS_BASE"] == BASE
+    unit = (folder / "nzgd_map.service").read_text()
+    execs = [line for line in unit.splitlines() if line.startswith("Exec")]
+    assert len(execs) == 5
+    assert all(f"{BASE}/releases/{RELEASE_ID}/container-service.sh" in x for x in execs)
+    assert f"RequiresMountsFor={BASE}" in unit
+    assert "zfs-mount.service" in unit
+    for path in folder.iterdir():
+        assert not re.search(r"@[A-Z_]+@", path.read_text()), path.name
+
+
+def test_a_previous_base_is_written_as_given(mantle: Path):
+    previous = "/mnt/mantle_data/nzgd_map"
+    result = make(mantle, *IDS, previous)
+    assert result.returncode == 0, result.stderr
+    env = env_of(mantle / "releases" / RELEASE_ID / "deployment.env")
+    assert env["NZGD_MAP_PREVIOUS_BASE"] == previous
+    assert env["NZGD_MAP_BASE"] == BASE
+
+
+@pytest.mark.skipif(
+    shutil.which("systemd-analyze") is None, reason="systemd-analyze is not here"
+)
+def test_systemd_accepts_the_unit(mantle: Path, tmp_path: Path):
+    assert make(mantle, *IDS).returncode == 0
+    unit = (mantle / "releases" / RELEASE_ID / "nzgd_map.service").read_text()
+    # The helper does not exist at the server's paths on this computer, so the
+    # copy of the unit points at a real executable under tmp_path.
+    base = tmp_path / "base"
+    helper = base / "releases" / RELEASE_ID / "container-service.sh"
+    helper.parent.mkdir(parents=True)
+    helper.write_text("#!/bin/sh\n")
+    helper.chmod(0o755)
+    path = tmp_path / "nzgd_map.service"
+    path.write_text(unit.replace(BASE, str(base)))
+    result = subprocess.run(
+        ["systemd-analyze", "verify", str(path)],
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    # systemd-analyze gives status 0 even for a line it ignores, and says so in
+    # words; a clean unit gives no words at all.
+    assert result.stdout + result.stderr == ""
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["2026120", IMAGE_ID, PREVIOUS_RELEASE_ID, PREVIOUS_IMAGE_ID],
+        [RELEASE_ID, "sha256:abc", PREVIOUS_RELEASE_ID, PREVIOUS_IMAGE_ID],
+        [RELEASE_ID, IMAGE_ID, "x" * 8, PREVIOUS_IMAGE_ID],
+        [RELEASE_ID, IMAGE_ID, PREVIOUS_RELEASE_ID, "sha256:" + "G" * 64],
+        [RELEASE_ID, IMAGE_ID, RELEASE_ID, PREVIOUS_IMAGE_ID],
+        [RELEASE_ID, IMAGE_ID, PREVIOUS_RELEASE_ID, IMAGE_ID],
+        [*IDS, "relative/path"],
+        [*IDS, "/path with a space"],
+    ],
+)
+def test_bad_ids_are_refused(mantle: Path, arguments: list[str]):
+    result = make(mantle, *arguments)
+    assert result.returncode == 1
+    assert result.stderr.startswith("refused: ")
+    assert len(result.stderr.strip().splitlines()) == 1
+    assert not (mantle / "releases").exists() or not list(
+        (mantle / "releases").iterdir()
+    )
+
+
+def test_a_folder_that_is_there_is_refused(mantle: Path):
+    folder = mantle / "releases" / RELEASE_ID
+    folder.mkdir(parents=True)
+    (folder / "deployment.env").write_text("kept\n")
+    result = make(mantle, *IDS)
+    assert result.returncode == 1
+    assert result.stderr.startswith("refused: ")
+    assert (folder / "deployment.env").read_text() == "kept\n"
+    assert [path.name for path in folder.parent.iterdir()] == [RELEASE_ID]
