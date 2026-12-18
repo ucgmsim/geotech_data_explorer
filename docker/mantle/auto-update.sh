@@ -293,6 +293,18 @@ auto_current() {
     fi
 }
 
+# Print the name of the version that data/previous names, where that name is
+# usable; else nothing.
+auto_previous() {
+    local folder name
+    folder=$(realpath -e -- "$data_base/data/previous" 2>/dev/null) || return 0
+    name=$(basename -- "$folder") || return 0
+    if auto_is_name "$name"; then
+        printf '%s\n' "$name"
+    fi
+    return 0
+}
+
 # ----------------------------------------------------------------- telling
 
 # The message to the team about KIND, in one line. All messages are here (the
@@ -780,10 +792,16 @@ auto_put_on() {
     # that it left the site on, or put it back on.
     auto_current
     # Where that is the new version, update-data was killed after the switch,
-    # or could not put the links back: what the site serves is not known, as
-    # after a kill, whatever update-data's last line says.
+    # or could not put the links back, whatever its last line says. Where the
+    # site is up on it, what was left half done is not known, as after a kill.
+    # Where it is not, the site may be down; the data before is then what
+    # data/previous names (the switch made it so), and is not served either.
     if [[ $auto_served == "$auto_name" ]]; then
-        auto_stop cut "$auto_name"
+        if data_serves "$auto_before" 20 >/dev/null; then
+            auto_stop cut "$auto_name"
+        fi
+        auto_served=$(auto_previous)
+        auto_stop down "$auto_name"
     fi
     # update-data leaves or puts the site on the data before; where the site
     # does not serve it, systemd may still bring it up: that is waited for.
@@ -877,10 +895,11 @@ auto_status() {
         auto_say "Automatic updates: off"
     fi
     # Whether the hourly run is alive: the timer may be on, and no run end.
+    # Every run that held the lock is noted, one given by hand too.
     if auto_read_last_run; then
-        auto_say "Last hourly run: $auto_run_at, ended $auto_run_ended"
+        auto_say "Last run: $auto_run_at, ended $auto_run_ended"
     else
-        auto_say "Last hourly run: none yet"
+        auto_say "Last run: none yet"
     fi
 
     if [[ -e $auto_state/STOPPED ]]; then

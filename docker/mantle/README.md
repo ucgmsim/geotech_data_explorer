@@ -825,7 +825,7 @@ link to this section. After a stop, `resume` and `resume --skip` are
 | `Website: did not come up on VERSION and was put back on BEFORE. Automatic updates are stopped until a person has looked. What to do` | The site did not start on the new data, and `update-data` put it back. The site serves BEFORE. | Read the journal as above. Ask somebody who knows Docker if it does not make the cause plain. Then give `resume --skip` or `resume`. |
 | `Website (a rehearsal): did not come up on VERSION and was put back on BEFORE. Automatic updates are stopped until a person has looked. What to do` | The same, made on purpose by the [rehearsal](#switching-on-for-the-first-time). | Go on with the rehearsal. |
 | `Website: MAY BE DOWN. It did not come up on VERSION, and not on BEFORE either. A person is needed now. What to do` | **The site may be down.** | Look at the site at once: [section 6](#6-when-the-site-is-down-or-looks-wrong). Check that `data/current` names BEFORE ([section 1](#1-what-runs-where)). When the site is up, give `resume --skip` or `resume`. |
-| `Website: an update to VERSION was cut short (a restart of the machine, or a kill). Automatic updates are stopped until a person has looked. What to do` | A run was ended while it put VERSION on. What is on the site is not known. | See what the site serves and that it answers ([section 1](#1-what-runs-where)); mend it as [section 6](#6-when-the-site-is-down-or-looks-wrong) says. Then give `resume`: if the site serves VERSION, the next run notes it; if not, VERSION is tried again. |
+| `Website: an update to VERSION was cut short (a restart of the machine, or a kill). Automatic updates are stopped until a person has looked. What to do` | A run, or its `update-data`, was ended while it put VERSION on. What is on the site is not known. | See what the site serves and that it answers ([section 1](#1-what-runs-where)); mend it as [section 6](#6-when-the-site-is-down-or-looks-wrong) says. Then give `resume`: if the site serves VERSION, the next run notes it; if not, VERSION is tried again. |
 | `Website: the bot names a version that cannot be used. Nothing was changed. Automatic updates are stopped until a person has looked. What to do` | The bot named a version whose name has not the form of a version's, or whose folder is not inside the bot's folder under that name. The site is untouched. | Tell the people who look after the bot. The lines in the journal say which. Give `resume` once they have mended it: where the bot still names the same version, the hourly run stops again. |
 | `Website: automatic updates are still stopped, since DATE. What to do` | The weekly reminder of a stop. | Do what the first message of the stop says. |
 | `Website: the updater could not do its work for 24 hours in a row (REASON). It keeps trying. What to do` | Nothing is stopped, but for a day no hourly run could do its work. It says again each week. | See [Nothing this hour](#nothing-this-hour). |
@@ -858,10 +858,10 @@ again, after `done: `.
 | Line of `status` | What it says |
 | --- | --- |
 | `Automatic updates: on`<br>`Automatic updates: off`<br>`Automatic updates: not installed` | Whether the timer is switched on, off, or not installed. |
-| `Last hourly run: TIME, ended HOW`<br>`Last hourly run: none yet` | When the last hourly run ended (TIME is in UTC), and whether its last line began with `done`, `refused` or `failed` (HOW). See [How to see that it is alive](#how-to-see-that-it-is-alive). |
+| `Last run: TIME, ended HOW`<br>`Last run: none yet` | When the last run ended (TIME is in UTC), and whether its last line began with `done`, `refused` or `failed` (HOW). Every run is noted: one that the timer started, and one that a person gave (`run`, or a rehearsal). See [How to see that it is alive](#how-to-see-that-it-is-alive). |
 | `Stopped: no`<br>`Stopped: since TIME, WHY, VERSION; to go on: COMMAND` | Whether automatic updates are stopped. If so: since when, why, for which version, and the command that goes on ([Stopping and going on](#stopping-and-going-on)). A rehearsal's stop says `(a rehearsal)` after the version. |
 | `The site serves: VERSION` | The version that `data/current` names. |
-| `The bot's last version: VERSION` | The bot's last finished version. In place of VERSION it may say `none yet`, or `could not be read`. |
+| `The bot's last version: VERSION` | The bot's last finished version. In place of VERSION it may say `none yet`, or `could not be read` (see [When the bot's status cannot be read](#when-the-bots-status-cannot-be-read)). |
 | `The folder of that version: FOLDER`<br>`The folder of that version: cannot be used` | Only where the bot names a version: its folder, checked as the hourly run checks it. FOLDER is what to give `update-data` by hand ([section 2](#2-update-the-data)). `cannot be used`: the hourly run stops on this version, unless it dealt with it before. Tell the people who look after the bot. |
 | `Dealt with: VERSION` | The last version of the bot that the hourly run dealt with, or `none`. The hourly run does not act on that version again. |
 | `Slack address: set` | In place of `set` it may say `not set`, or `not usable` (the file is not root's, of mode 600). |
@@ -877,8 +877,9 @@ show that it does:
 sudo /mnt/new_data/web_apps/nzgd_map/auto-update status
 ```
 
-Its line `Last hourly run: TIME, ended HOW` says when the last hourly run ended.
-TIME is in UTC. While the timer is on, TIME is not much more than an hour ago.
+Its line `Last run: TIME, ended HOW` says when the last run ended. TIME is in
+UTC. A run that you gave by hand is noted too. While the timer is on, TIME is
+not much more than an hour ago.
 If it is older, read the journal of the hourly run:
 `sudo journalctl -u nzgd_map-auto-update.service -n 40 --no-pager`.
 
@@ -886,8 +887,8 @@ If it is older, read the journal of the hourly run:
 systemctl list-timers nzgd_map-auto-update.timer
 ```
 
-It shows when the timer last started the hourly run, and when it starts it
-next.
+It shows when the timer itself last started the hourly run, and when it starts
+it next.
 
 What to expect: after the bot's message in Slack that a new version is up, the
 message `Website: now shows the data of VERSION (before: BEFORE).` follows
@@ -1090,7 +1091,7 @@ the hours in a row. After 24, Slack says so, and then once each week.
 | `done: nothing this hour: this release is not the one that runs` | The release of the `auto-update` link is not the one in `nzgd_map.service`. `readlink /mnt/new_data/web_apps/nzgd_map/auto-update` names the release of the link, and [section 1](#1-what-runs-where) says which release runs. Point the link at the release that runs, RELEASE: `sudo ln -sfn releases/RELEASE/auto-update.sh /mnt/new_data/web_apps/nzgd_map/auto-update`. Where the installer said that the link could not be made, also give the three commands of "If the installer says that the units could not be installed", above. Where RELEASE has no `auto-update.sh`, ask somebody who knows these scripts. |
 | `done: nothing this hour: another command held the data` | `update-data`, an install or a rollback is working, perhaps in a `tmux` that was forgotten. Or `update-data` said "not now" for another reason: this release is not the one that runs, or the site serves the version already (the journal shows its line). Wait. If it lasts for a day, look for it, and for the reason in the journal. |
 | `done: nothing this hour: the site is not healthy` | The site does not answer on its health address, or `data/current` names no folder: [section 6](#6-when-the-site-is-down-or-looks-wrong). |
-| `done: nothing this hour: the bot's status could not be read` | The bot did not answer, or the group may not read its folder. `status` says `The bot's last version: could not be read`. Tell the people who look after the bot. Check its settings in `releases/RELEASE/deployment.env` (below). |
+| `done: nothing this hour: the bot's status could not be read` | The bot did not answer, or the group may not read its folder. `status` says `The bot's last version: could not be read`. To see the reason, ask the bot by hand: [When the bot's status cannot be read](#when-the-bots-status-cannot-be-read). Tell the people who look after the bot. Check its settings in `releases/RELEASE/deployment.env` (below). |
 | `done: nothing this hour: the bot's status has a form this release does not know` | The bot's status is newer than this release can read. It needs a release of the code ([section 3](#3-release-new-code)). |
 
 One more reason has no last line of its own: `the run ended with an error`. A
@@ -1099,6 +1100,34 @@ step failed, or a signal ended it (a kill, or the time limit of its unit). Its
 last line is `refused: a step failed (see the lines above); nothing was changed`
 or `refused: interrupted; nothing was changed`. The journal
 ([below](#where-the-detail-is)) says which step. If it lasts, ask somebody who knows these scripts.
+
+### When the bot's status cannot be read
+
+The hourly run and `status` drop what the bot's program writes on its error
+output: the bot's account chooses those lines. To see them, ask the bot by
+hand, as the hourly run does. These are the settings of the release that runs
+(RELEASE):
+
+```bash
+grep NZGD_MAP_BOT_ /mnt/new_data/web_apps/nzgd_map/releases/RELEASE/deployment.env
+```
+
+In the command below, GROUP, GEX and TOML are the values of
+`NZGD_MAP_BOT_GROUP`, `NZGD_MAP_BOT_GEX` and `NZGD_MAP_BOT_TOML`. Give it from
+the folder `/`: the user `nobody` cannot enter your home folder.
+
+```bash
+cd /
+```
+
+```bash
+sudo setpriv --reuid nobody --regid GROUP --clear-groups --reset-env -- timeout -k 10 120 GEX bot status TOML --json
+```
+
+It runs the bot's program as the user `nobody`, with the rights of the group
+GROUP only, and shows its lines on your terminal. Never give the bot's `gex`
+with plain `sudo`: root would then run a program that the bot's account can
+change.
 
 ### What it reads, and what it never does
 
@@ -1139,4 +1168,4 @@ sudo journalctl -u nzgd_map-auto-update.service -n 200 --no-pager
 `auto-update-state/` are: `seen` (the last version of the bot that was dealt
 with), `trying` (the version that a run is putting on), `STOPPED`,
 `could-not-work`, `untold` (messages that wait) and `last-run` (when the last
-hourly run ended, and how).
+run ended, and how).

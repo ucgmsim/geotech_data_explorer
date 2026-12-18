@@ -9,7 +9,8 @@ any word on the page: VERSION, RELEASE, FOLDER. The lines that
 container-service.sh writes to the journal are held to the guide in the same
 way. Of auto-update.sh the guide also gives every message to the team's Slack
 channel, every command that it accepts, every line that its status prints and
-every reason for an hour without work, and the link of its messages names a
+every reason for an hour without work, and the command with which it asks the
+bot (as a person gives it by hand), and the link of its messages names a
 heading of the guide.
 """
 
@@ -456,6 +457,32 @@ def test_every_command_that_auto_update_accepts_is_on_the_guide() -> None:
         if f"{AUTO_COMMAND} {command}" not in on_page
     ]
     assert missing == []
+
+
+def bot_command() -> str:
+    """The command with which auto-update.sh asks the bot for its status, as a
+    person gives it by hand: with sudo, and the names GROUP, GEX and TOML in
+    the place of the three settings."""
+    body = function_body(AUTO_UPDATE.read_text(), "auto_ask_bot")
+    match = re.search(r"\bsetpriv .*?--json", body, re.DOTALL)
+    assert match, "auto_ask_bot asks the bot in another way"
+    names = {
+        '"$NZGD_MAP_BOT_GROUP"': "GROUP",
+        '"$NZGD_MAP_BOT_GEX"': "GEX",
+        '"$NZGD_MAP_BOT_TOML"': "TOML",
+    }
+    words = [names.get(word, word) for word in match[0].replace("\\\n", " ").split()]
+    assert not [word for word in words if "$" in word or '"' in word], words
+    return " ".join(["sudo", *words])
+
+
+def test_the_guide_asks_the_bot_by_hand_as_the_script_does() -> None:
+    command = bot_command()
+    assert command.startswith("sudo setpriv --reuid nobody --regid GROUP ")
+    on_page = shown(GUIDE)
+    assert command in on_page
+    # No other form of it, which could drift from the script's.
+    assert [seen for seen in on_page if "setpriv" in seen and seen != command] == []
 
 
 def test_the_link_in_the_messages_names_a_heading_of_the_guide() -> None:

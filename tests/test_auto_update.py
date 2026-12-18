@@ -879,14 +879,29 @@ def test_a_refusal_while_the_site_does_not_come_back_is_down(site: Site):
     assert_stopped(site, run, "down")
 
 
-def test_a_try_that_left_the_site_on_the_new_version_is_cut_short(site: Site):
+def pids_of(script: Path) -> list[int]:
+    """The processes that run SCRIPT, from /proc."""
+    found = []
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            argv = (entry / "cmdline").read_bytes().split(b"\0")
+        except OSError:
+            continue
+        if len(argv) > 1 and argv[1] == str(script).encode():
+            found.append(int(entry.name))
+    return found
+
+
+def test_a_try_that_left_the_site_down_on_the_new_version_is_said_loudly(site: Site):
     # update-data could not put the links back: data/current names the new
-    # version, whatever update-data's last line says. What the site serves
-    # is not known, as after a kill: the stop is that of an update cut short.
+    # version, on which the site is not healthy. It may be down: the loud
+    # message, with the version before as data/previous names it.
     process = site.start("run", block={"restart": [1]})
     site.wait_until_blocked("restart", process)
     assert site.links()["current"] == NEW
-    site.set(start_faults=["fail"])
+    site.set(start_faults=["unhealthy"])
     site.data.chmod(0o555)
     try:
         site.release_block("restart")
@@ -897,7 +912,30 @@ def test_a_try_that_left_the_site_on_the_new_version_is_cut_short(site: Site):
         f"failed: the site did not come up on {NEW}, and not on {OLD} either: "
         "look at nzgd_map.service"
     ) in run.lines
-    assert site.links()["current"] == NEW
+    assert site.links() == {"current": NEW, "previous": OLD}
+    assert_stopped(site, run, "down")
+
+
+@pytest.mark.skipif(not Path("/proc/self").exists(), reason="no /proc here")
+def test_a_try_killed_after_the_switch_with_the_site_up_on_it_is_cut_short(
+    site: Site,
+):
+    # update-data is killed after the switch, and the site then comes up on
+    # the new version: what was left half done is not known, and the site is
+    # up. The stop is that of an update cut short, whatever the last line.
+    process = site.start("run", block={"restart": [1]})
+    site.wait_until_blocked("restart", process)
+    pids = pids_of(site.release / "update-data.sh")
+    assert len(pids) == 1, pids
+    os.kill(pids[0], signal.SIGKILL)
+    site.release_block("restart")
+    run = site.finish(process)
+    # update-data's last line was "Restarting ...": it said no line of its end.
+    restarting = f"Restarting the site on {NEW}; this can take some minutes."
+    assert restarting in run.lines
+    assert not [line for line in run.lines if line.startswith("failed: the site")]
+    assert site.links() == {"current": NEW, "previous": OLD}
+    assert site.state()["mount"] == str(site.data / NEW)
     assert run.returncode == 1
     assert run.last == STOPPED + WORDS["cut"]
     assert site.file("STOPPED") == note(site, "cut", before=NEW)
@@ -1113,7 +1151,7 @@ def test_twenty_three_runs_in_a_row_tell_nothing_and_the_24th_tells(site: Site):
 
 @pytest.mark.parametrize("end", ["done", "refused", "failed"])
 def test_a_run_notes_when_and_how_it_ended(site: Site, end: str):
-    assert site.run("status").lines[1] == "Last hourly run: none yet"
+    assert site.run("status").lines[1] == "Last run: none yet"
     if end == "done":
         run = site.run("run")
         assert run.last == DONE
@@ -1131,7 +1169,7 @@ def test_a_run_notes_when_and_how_it_ended(site: Site, end: str):
     status = site.run("status", now=NOW + 600)
     assert status.lines[:2] == [
         TOP + "not installed",
-        f"Last hourly run: {NOW_UTC}, ended {end}",
+        f"Last run: {NOW_UTC}, ended {end}",
     ]
 
 
@@ -1342,7 +1380,7 @@ def test_status_says_what_is_and_changes_nothing(site: Site):
     assert_status(
         run,
         TOP + "off",
-        "Last hourly run: none yet",
+        "Last run: none yet",
         "Stopped: no",
         SERVES,
         BOT,
@@ -1370,7 +1408,7 @@ def test_status_says_what_is_and_changes_nothing(site: Site):
     assert_status(
         run,
         TOP + "on",
-        "Last hourly run: none yet",
+        "Last run: none yet",
         "Stopped: no",
         SERVES,
         BOT,
@@ -1399,7 +1437,7 @@ def test_status_without_a_timer_a_bot_or_a_state_folder(site: Site):
     assert_status(
         run,
         TOP + "not installed",
-        "Last hourly run: none yet",
+        "Last run: none yet",
         "Stopped: no",
         SERVES,
         "The bot's last version: could not be read",
@@ -1474,7 +1512,7 @@ def test_status_prints_no_line_that_was_written_into_a_file(site: Site):
     site.write("last-run", "at=$(rm -rf x)\nended=<script>\n")
     run = site.run("status")
     assert run.lines[1] == (
-        "Last hourly run: a time that is not known, ended in a way that is not known"
+        "Last run: a time that is not known, ended in a way that is not known"
     )
     assert run.lines[2] == (
         "Stopped: since a time that is not known, a kind of stop that is not "
