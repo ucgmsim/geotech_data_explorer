@@ -38,6 +38,28 @@
 # Before that the same two end "refused:", with "nothing was changed", and
 # count as an hour in which the run could not do its work.
 # docker/mantle/README.md says what to do.
+#
+# Before you change this script:
+# - A function that ends the run (auto_end, auto_stop, auto_nothing_this_hour)
+#   never returns. The dispatch at the end depends on it: where a command's
+#   function comes back, the script ends there as a step that failed.
+# - Signals may be ignored only where the run ends at once (auto_exit, a stop,
+#   the end of a done update), never before update-data.sh starts. A child of
+#   a bash that ignores TERM cannot trap it, and update-data.sh would then not
+#   put the site back on a stop of the service.
+# - set -e does not reach into a function that is called after if, && or ||.
+#   There, each step is checked by hand.
+# - Every child that runs another account's code (the bot's gex, and
+#   slack_post.py) is started through setpriv, and without the descriptor of
+#   the lock (8>&-).
+# - The tests replace some texts of this script: the paths of nzgd_map.service
+#   and of the timer under /etc/systemd/system, the path of docker, the wait
+#   for the site to come back (auto_wait_back), the time limits of gex and of
+#   the reader of its answer, and the last line of status. tests/test_pages.py counts the
+#   messages, commands, last lines, lines of status and reasons of this script,
+#   and holds the guide to them. A change here is followed there.
+# - The two units of automatic updates are the same in every release. A
+#   rollback does not put older units back.
 set -euo pipefail
 export LC_ALL=C  # so that [A-Za-z] means plain letters, in every locale
 umask 022
