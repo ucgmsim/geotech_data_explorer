@@ -15,6 +15,10 @@
 #                           see the stop and its message (the site goes to the
 #                           new data and back)
 #   slack-address           set the address of the team's Slack channel
+#   slack-mention ID [ID ...]  set the people (Slack member ids) whom the
+#                           messages that need a person name; the list is
+#                           replaced as a whole. --none in place of the ids:
+#                           name nobody
 #
 # A run asks the bot for its last version (with the rights of the bot's group
 # only), and where that version is new, gives its folder to this release's
@@ -25,9 +29,11 @@
 #   could-not-work  how many hours in a row a run could not do its work, and why
 #   untold          the messages for the team that are not sent yet (at most 20)
 #   last-run        when the last run ended, and whether done, refused or failed
-# These files hold fixed words, names of versions and times only, never a line
-# that a script or the app printed: a line of the app's check can quote what a
-# database holds. Those lines are in the journal of nzgd_map-auto-update.service.
+# These files hold fixed words, names of versions and times only (untold also
+# the Slack member ids that its messages name, of the form ^[UW][A-Z0-9]{5,20}$),
+# never a line that a script or the app printed: a line of the app's check can
+# quote what a database holds. Those lines are in the journal of
+# nzgd_map-auto-update.service.
 #
 # Its last line says what happened: "done:" (also where there was nothing to
 # do), "refused:" (nothing was changed) or "failed:". Where "failed:" says that
@@ -71,7 +77,7 @@ auto_timer=nzgd_map-auto-update.timer
 # How long the site may take to come back on its earlier data by itself after
 # update-data failed: systemd starts it again 15 seconds after each failure.
 auto_wait_back=240
-auto_usage="refused: give run, status, on, off, resume or slack-address"
+auto_usage="refused: give run, status, on, off, resume, slack-address or slack-mention"
 auto_link="<https://github.com/ucgmsim/geotech_data_explorer/blob/main/docker/mantle/README.md#9-automatic-updates|What to do>"
 auto_website=Website   # the first words of every message for the team
 auto_rehearse=0        # 1 for "run --rehearse-failure"
@@ -106,6 +112,9 @@ auto_run_ended=""      # and the first word of its last line
 auto_reason_form="^[A-Za-z0-9 .,()'_-]{1,120}\$"
 auto_said_form='^[A-Za-z0-9 .,()_-]{1,120}$'  # no address: no : and no /
 auto_address_form='^https://hooks\.slack\.com/services/[A-Za-z0-9/]+$'
+auto_member_form='^[UW][A-Z0-9]{5,20}$'  # a Slack member id: no <, > or space
+auto_people=""         # none, usable or not usable: the file of the people to name
+auto_people_ids=()     # where it is usable, their ids, in the file's order
 data_base=""           # the app's base folder, once the settings are read
 data_reader=()         # root reads no source here; never from the environment
 
@@ -307,14 +316,92 @@ auto_previous() {
 
 # ----------------------------------------------------------------- telling
 
+# The people to name in the messages that need a person: the Slack member ids
+# of root's file secret/slack_mention, one on each line. Spaces, tabs and a
+# carriage return at either end of a line are taken off; an empty line, or one
+# that begins with #, is skipped. Sets auto_people to:
+#   none        there is no such file: nobody is named;
+#   usable      a plain file, root's, 600, of at most 2000 bytes of text, whose
+#               other lines are ids, 1 to 10 of them once the same id twice
+#               counts once: auto_people_ids holds them, in the file's order;
+#   not usable  anything else of that name: nobody is named, and the messages
+#               say so.
+# It never fails and never ends the run: a stop is written and told through
+# it, whatever this file is. So each step is checked by hand, and nothing in
+# the file is ever an error. It reads the file only, and prints nothing.
+auto_named() {
+    local file=$data_base/secret/slack_mention text="" line ids=() known
+    local blank=$' \t\r' text_form=$'^[\t\n\r -~]*$'
+    auto_people=none
+    auto_people_ids=()
+    [[ -e $file || -L $file ]] || return 0
+    auto_people="not usable"
+    [[ -f $file && ! -L $file ]] || return 0
+    [[ $(stat -c '%u %g %a %F' -- "$file" 2>/dev/null) == "0 0 600 regular file" ]] \
+        || return 0
+    # read stops at the first NUL, or after 2001 bytes, and succeeds then. It
+    # fails where it came to the end of the file first (or could not open it,
+    # and then has nothing): only that is read on.
+    if { IFS= read -r -d '' -n 2001 text <"$file"; } 2>/dev/null; then
+        return 0
+    fi
+    # Text only: printable ASCII, tabs and line ends.
+    [[ $text =~ $text_form ]] || return 0
+    while [[ -n $text ]]; do
+        line=${text%%$'\n'*}
+        if [[ $line == "$text" ]]; then
+            text=""
+        else
+            text=${text#*$'\n'}
+        fi
+        line=${line#"${line%%[!$blank]*}"}
+        line=${line%"${line##*[!$blank]}"}
+        [[ -n $line && $line != '#'* ]] || continue
+        [[ $line =~ $auto_member_form ]] || return 0
+        for known in "${ids[@]}"; do
+            [[ $known != "$line" ]] || continue 2
+        done
+        ids+=("$line")
+        (( ${#ids[@]} <= 10 )) || return 0
+    done
+    (( ${#ids[@]} > 0 )) || return 0
+    auto_people_ids=("${ids[@]}")
+    auto_people=usable
+}
+
+# Print the mentions of the people ID..., as Slack takes them: <@ID>, one space
+# between. An id of another form is left out (none is, where it was checked).
+auto_mentions() {  # ID...
+    local id IFS=' ' shown=()
+    for id in "$@"; do
+        if [[ $id =~ $auto_member_form ]]; then
+            shown+=("<@$id>")
+        fi
+    done
+    printf '%s\n' "${shown[*]}"
+}
+
 # The message to the team about KIND, in one line. All messages are here (the
-# test message of on and the notice of off too). None
+# test messages of on and of slack-mention, and the notice of off too). None
 # holds anything that the bot or a script gave but the name of a version, and
-# that only where it has the form of one.
-auto_message() {  # KIND [NEW] [OLD]
-    local new old stopped="Automatic updates are stopped until a person has looked."
-    new=$(auto_shown "${2:-}")
-    old=$(auto_shown "${3:-}")
+# that only where it has the form of one, and the member ids of the people,
+# only where they have the form of one. A message that ends with the link (it
+# needs a person) ends after it with the people to name ($named).
+auto_message() {  # KIND [NEW] [OLD], or mention_test ID...
+    local new="" old="" people="" named=""
+    local stopped="Automatic updates are stopped until a person has looked."
+    if [[ $1 == mention_test ]]; then
+        # The people just given to slack-mention, not those of the file.
+        people=$(auto_mentions "${@:2}")
+    else
+        new=$(auto_shown "${2:-}")
+        old=$(auto_shown "${3:-}")
+        auto_named
+        case $auto_people in
+            usable) named=" ($(auto_mentions "${auto_people_ids[@]}"))" ;;
+            "not usable") named=" (The file slack_mention cannot be used, so this message names no one.)" ;;
+        esac
+    fi
     # Only the failure that update-data was asked to make is a rehearsal's.
     local auto_website=$auto_website
     if [[ $1 == put_back ]] && (( auto_rehearsed )); then
@@ -322,15 +409,16 @@ auto_message() {  # KIND [NEW] [OLD]
     fi
     case $1 in
         done) echo "$auto_website: now shows the data of $new (before: $old)." ;;
-        refused) echo "$auto_website: could not take $new. Nothing was changed: it still shows $old. $stopped $auto_link" ;;
-        put_back) echo "$auto_website: did not come up on $new and was put back on $old. $stopped $auto_link" ;;
-        down) echo "$auto_website: MAY BE DOWN. It did not come up on $new, and not on $old either. A person is needed now. $auto_link" ;;
-        cut) echo "$auto_website: an update to $new was cut short (a restart of the machine, or a kill). $stopped $auto_link" ;;
-        named) echo "$auto_website: the bot names a version that cannot be used. Nothing was changed. $stopped $auto_link" ;;
-        reminder) echo "$auto_website: automatic updates are still stopped, since ${2:-}. $auto_link" ;;
+        refused) echo "$auto_website: could not take $new. Nothing was changed: it still shows $old. $stopped $auto_link$named" ;;
+        put_back) echo "$auto_website: did not come up on $new and was put back on $old. $stopped $auto_link$named" ;;
+        down) echo "$auto_website: MAY BE DOWN. It did not come up on $new, and not on $old either. A person is needed now. $auto_link$named" ;;
+        cut) echo "$auto_website: an update to $new was cut short (a restart of the machine, or a kill). $stopped $auto_link$named" ;;
+        named) echo "$auto_website: the bot names a version that cannot be used. Nothing was changed. $stopped $auto_link$named" ;;
+        reminder) echo "$auto_website: automatic updates are still stopped, since ${2:-}. $auto_link$named" ;;
         switched_on) echo "$auto_website: test message. Automatic data updates are being switched on." ;;
         switched_off) echo "$auto_website: automatic data updates were switched off by a person." ;;
-        no_work) echo "$auto_website: the updater could not do its work for 24 hours in a row (${2:-}). It keeps trying. $auto_link" ;;
+        no_work) echo "$auto_website: the updater could not do its work for 24 hours in a row (${2:-}). It keeps trying. $auto_link$named" ;;
+        mention_test) echo "$auto_website: test message. These people are named when automatic updates need a person: $people" ;;
     esac
 }
 
@@ -845,6 +933,56 @@ auto_slack_address() {
     auto_end "done: the Slack address is set; its value is not printed" 0
 }
 
+# ------------------------------------------------------------ slack-mention
+
+# Set the people whom the messages that need a person name: their Slack member
+# ids (no secret: they are arguments), in place of those named before. Where
+# the Slack address is usable, a test message that names them is posted first,
+# at once (never through untold); where Slack does not take it, nothing is
+# changed. The file is written as that of the address is: under a temporary
+# name that is renamed (the folder root's, 700; the file root's, 600). With
+# --none (auto_option), nobody is named. What was typed is never printed back:
+# an argument of another form is refused in fixed words.
+auto_slack_mention() {  # ID... (or --none)
+    local folder=$data_base/secret id ids=() known count status=0
+    if [[ $auto_option == --none ]]; then
+        rm -f -- "$folder/slack_mention"
+        auto_end "done: nobody is named in the messages now" 0
+    fi
+    for id in "$@"; do
+        [[ $id != -* ]] || auto_end "$auto_usage"
+    done
+    for id in "$@"; do
+        [[ $id =~ $auto_member_form ]] \
+            || auto_end "refused: a Slack member id begins with U or W, and has capital letters and digits only; nothing was changed"
+    done
+    # The same id twice counts once; the first place is kept.
+    for id in "$@"; do
+        for known in "${ids[@]}"; do
+            [[ $known != "$id" ]] || continue 2
+        done
+        ids+=("$id")
+    done
+    count=${#ids[@]}
+    (( count <= 10 )) || auto_end "refused: at most 10 people can be named; nothing was changed"
+    auto_post "$(auto_message mention_test "${ids[@]}")" || status=$?
+    if (( status == 1 )); then
+        echo "Slack said: $auto_why"
+        auto_end "refused: Slack did not take the test message; nothing was changed"
+    fi
+    install -d -o root -g root -m 700 -- "$folder"
+    auto_temp=$(mktemp -- "$folder/.slack_mention.XXXXXXXX")
+    printf '%s\n' "${ids[@]}" >"$auto_temp"
+    chmod 600 -- "$auto_temp"
+    chown -- root:root "$auto_temp"
+    mv -T -- "$auto_temp" "$folder/slack_mention"
+    auto_temp=""
+    if (( status == 0 )); then
+        auto_end "done: the people to name are set ($count); a test message that names them is in Slack" 0
+    fi
+    auto_end "done: the people to name are set ($count); no test message was sent, for there is no usable Slack address" 0
+}
+
 # --------------------------------------------------------- the commands
 
 # The first line of the note STOPPED that begins NAME=, without that start.
@@ -952,6 +1090,14 @@ auto_status() {
     auto_address_check || true
     auto_say "Slack address: ${auto_address_word}"
 
+    # The ids only where the file is usable: nothing else of it is printed.
+    auto_named
+    case $auto_people in
+        usable) auto_say "Named in Slack: ${auto_people_ids[*]}" ;;
+        none) auto_say "Named in Slack: nobody" ;;
+        *) auto_say "Named in Slack: not usable" ;;
+    esac
+
     if [[ -s $auto_state/untold ]]; then
         mapfile -t waiting <"$auto_state/untold"
     fi
@@ -1050,14 +1196,19 @@ case "$#:$auto_command:${2:-}" in
     2:run:--rehearse-failure)
         auto_rehearse=1 ;;
     2:resume:--skip) auto_option=--skip ;;
+    2:slack-mention:--none) auto_option=--none ;;
+    # ID [ID ...]: at least one; auto_slack_mention checks each.
+    *:slack-mention:*) (( $# > 1 )) || auto_end "$auto_usage" ;;
     *) auto_end "$auto_usage" ;;
 esac
 
 auto_environment
 data_base=$NZGD_MAP_BASE
-if [[ $auto_command == slack-address ]]; then
-    auto_slack_address
-fi
+# These two need no settings of the bot, and take no lock.
+case $auto_command in
+    slack-address) auto_slack_address ;;
+    slack-mention) auto_slack_mention "${@:2}" ;;
+esac
 # status says what it can where the settings of the bot are not there.
 [[ $auto_command == status ]] || auto_settings
 data_image=$NZGD_MAP_IMAGE_ID

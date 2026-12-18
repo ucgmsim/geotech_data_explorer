@@ -72,8 +72,9 @@ Contents:
     ├── releases/RELEASE/         the files of a release, its image's archive
     │                             (image.tar.gz), and the unit that it replaced
     ├── runtime/container.env     the session key: root:nzgd_map, mode 640
-    └── secret/slack_webhook      the Slack address of automatic updates: the folder
-                                  is root's, 700, the file root's, 600
+    └── secret/                   for automatic updates: root's, 700
+        ├── slack_webhook         the Slack address: root's, 600
+        └── slack_mention         the people whom the messages name: root's, 600
 ```
 
 Automatic updates ([section 9](#9-automatic-updates)) also have two systemd
@@ -584,16 +585,22 @@ line: its longitude, latitude and name, separated by spaces.
 station file, from this repository; and, to keep visitors' sessions, the
 session key, `runtime/container.env`. For automatic updates
 ([section 9](#9-automatic-updates)), also the Slack address,
-`secret/slack_webhook`, and the folder `auto-update-state/`. Nothing else.
+`secret/slack_webhook`, the people whom its messages name,
+`secret/slack_mention` (where there is one), and the folder
+`auto-update-state/`. Nothing else.
 
 Keep their owners and modes. The folder `secret/` is root's, mode 700, and
-`secret/slack_webhook` is root's, mode 600. The folder `auto-update-state/` is
-root's, mode 755, and its files are root's, mode 644. In place of copying the
-Slack address, you may give it again once the release is installed:
+`secret/slack_webhook` and `secret/slack_mention` are root's, mode 600. The
+folder `auto-update-state/` is root's, mode 755, and its files are root's,
+mode 644. In place of copying the Slack address, you may give it again once
+the release is installed:
 
 ```bash
 sudo /mnt/new_data/web_apps/nzgd_map/auto-update slack-address
 ```
+
+In the same way, in place of copying the people, you may give `slack-mention`
+again, with their ids ([switching on](#switching-on-for-the-first-time), step 3).
 
 Without the Slack address, no message of the hourly run reaches the team: each
 one waits, and nobody hears of a stop. Without `auto-update-state/`, the hourly
@@ -603,7 +610,8 @@ run begins anew. After the move, look:
 sudo /mnt/new_data/web_apps/nzgd_map/auto-update status
 ```
 
-It must say `Slack address: set`, and, after the next hourly run,
+It must say `Slack address: set`, `Named in Slack:` with the ids of the people
+(or `nobody`, where nobody was named before), and, after the next hourly run,
 `Messages waiting for Slack: 0`.
 
 **What to make anew:** the account `nzgd_map` with its own rootless Docker; the
@@ -763,8 +771,8 @@ success they list what is no longer used:
 Never remove the folder that `data/current` names, nor the release that runs
 and the one before it: their folders in `releases/`, and their images. The
 lists never name them. Never remove `auto-update-state/` or `secret/`: the
-first holds what automatic updates did, and the second the Slack address
-(see [section 9](#9-automatic-updates)). Automatic updates
+first holds what automatic updates did, and the second the Slack address and
+the people whom its messages name (see [section 9](#9-automatic-updates)). Automatic updates
 themselves remove no folder of old data.
 
 ## 8. The files of this folder
@@ -818,6 +826,18 @@ as in [section 2](#2-update-the-data). The last words, `What to do`, are the
 link to this section. After a stop, `resume` and `resume --skip` are
 [below](#stopping-and-going-on).
 
+Where people are named ([switching on](#switching-on-for-the-first-time),
+step 3), each message that asks for a person (those that end with
+`What to do`) has their names after it, in brackets:
+`What to do (@NAME @NAME)`. Slack tells them. Where the file of the people,
+`secret/slack_mention`, is there but cannot be used, such a message ends
+instead with
+`(The file slack_mention cannot be used, so this message names no one.)`.
+The message is sent all the same; only the names are left out. `status` then
+says `Named in Slack: not usable`. To mend it, give `slack-mention` again, with
+the ids ([the commands](#the-commands)). A message that waits for Slack keeps
+the names that it was made with.
+
 | Message | What it means | What to do |
 | --- | --- | --- |
 | `Website: now shows the data of VERSION (before: BEFORE).` | The site took a new version. | Nothing. Look at the site if you wish ([section 2](#2-update-the-data), step 3). |
@@ -831,6 +851,7 @@ link to this section. After a stop, `resume` and `resume --skip` are
 | `Website: the updater could not do its work for 24 hours in a row (REASON). It keeps trying. What to do` | Nothing is stopped, but for a day no hourly run could do its work. It says again each week. | See [Nothing this hour](#nothing-this-hour). |
 | `Website: test message. Automatic data updates are being switched on.` | Someone gave `on`. | Nothing. |
 | `Website: automatic data updates were switched off by a person.` | Someone gave `off`. | Nothing. |
+| `Website: test message. These people are named when automatic updates need a person: PEOPLE` | Someone gave `slack-mention`. PEOPLE are the people that it was given. | Nothing. Each of them should be told by Slack. |
 
 Where a message is not sent (Slack did not take it, or no address is set), it
 waits, and the next run sends it. At most 20 wait.
@@ -851,6 +872,8 @@ names the release that runs).
 | `sudo /mnt/new_data/web_apps/nzgd_map/auto-update resume` | Goes on after a stop. |
 | `sudo /mnt/new_data/web_apps/nzgd_map/auto-update resume --skip` | Goes on after a stop, and leaves out the version that stopped it. |
 | `sudo /mnt/new_data/web_apps/nzgd_map/auto-update slack-address` | Sets the Slack address. It asks for it, and shows nothing. |
+| `sudo /mnt/new_data/web_apps/nzgd_map/auto-update slack-mention ID [ID ...]` | Sets the people whom the messages that need a person name: their Slack member ids, 10 at most ([switching on](#switching-on-for-the-first-time), step 3). It replaces the list as a whole, and sends a test message that names them. |
+| `sudo /mnt/new_data/web_apps/nzgd_map/auto-update slack-mention --none` | Names nobody in the messages from now on. |
 
 `status` prints these lines, in this order. Its last line is its first line
 again, after `done: `.
@@ -865,6 +888,7 @@ again, after `done: `.
 | `The folder of that version: FOLDER`<br>`The folder of that version: cannot be used` | Only where the bot names a version: its folder, checked as the hourly run checks it. FOLDER is what to give `update-data` by hand ([section 2](#2-update-the-data)). `cannot be used`: the hourly run stops on this version, unless it dealt with it before. Tell the people who look after the bot. |
 | `Dealt with: VERSION` | The last version of the bot that the hourly run dealt with, or `none`. The hourly run does not act on that version again. |
 | `Slack address: set` | In place of `set` it may say `not set`, or `not usable` (the file is not root's, of mode 600). |
+| `Named in Slack: IDS`<br>`Named in Slack: nobody`<br>`Named in Slack: not usable` | The people whom the messages that need a person name: IDS are their Slack member ids, in order. `nobody`: no one is set. `not usable`: the file `secret/slack_mention` is there, but it is not root's, of mode 600, or it does not hold 1 to 10 member ids, one on each line. The messages then say so, and name no one. Give `slack-mention` again. |
 | `Messages waiting for Slack: NUMBER` | The messages that Slack has not taken yet (at most 20). |
 | `Hours in a row without work: NUMBER (REASON)` | Only where there are some: see [Nothing this hour](#nothing-this-hour). |
 
@@ -946,7 +970,26 @@ stays. Then Slack takes no message: each hourly run that has one says
 most 20), and `on` refuses with `refused: Slack did not take the test message; automatic updates stay off`.
 Give `slack-address` with a new address to mend it.
 
-**3. Rehearse** the stop and the way back. Do it again after a change to
+**3. Name the people.** The messages that need a person can name people in
+Slack, so that Slack tells them. Up to 10 people can be named. For each, find
+their member id: in Slack, open the person's profile, click the three dots,
+and choose "Copy member ID". It begins with U or W. Slack tells a named person
+only if they are a member of the channel already: add them to it first. Then
+give their ids, in place of ID ID, with a space between them:
+
+```bash
+sudo /mnt/new_data/web_apps/nzgd_map/auto-update slack-mention ID ID
+```
+
+It sends a test message that names them, and ends
+`done: the people to name are set (NUMBER); a test message that names them is in Slack`.
+Each person named should be told by Slack. The list is replaced as a whole: to
+add or take away a person, give all the ids again. To name nobody, give
+`slack-mention --none`. The ids are kept in `secret/slack_mention`, one on each
+line. The data bot keeps a list of its own, in its own folder: the same ids
+serve both. Where nobody is to be named, leave this step out.
+
+**4. Rehearse** the stop and the way back. Do it again after a change to
 Docker, to systemd or to these scripts. The site restarts each time it is put
 on other data: once for step 1, where it is needed, twice in step 2 (to the
 new data, and back), and once in step 6 (in the later case below, in step 7).
@@ -1054,7 +1097,7 @@ stopped: ...` means a stop: Slack was told, and a person is needed.
 | `failed: interrupted`<br>`failed: a step failed (see the lines above)` | The hourly run was killed, or a step failed, after it began to put a version on. Nothing is stopped by this line. The next hourly run stops as cut short, and Slack says so. Look at the site ([section 1](#1-what-runs-where)). |
 | `failed: interrupted; look at the state with: sudo /mnt/new_data/web_apps/nzgd_map/auto-update status`<br>`failed: a step failed (see the lines above); look at the state with: sudo /mnt/new_data/web_apps/nzgd_map/auto-update status` | `on`, `off` or `resume` had begun to change something. Give `status`, and then the command again. |
 | `refused: interrupted; nothing was changed`<br>`refused: a step failed (see the lines above); nothing was changed` | Give the command again. The lines above say which step failed. For the hourly run, it counts as an hour without work ([Nothing this hour](#nothing-this-hour)). |
-| `refused: give run, status, on, off, resume or slack-address` | Give one command of [the table above](#the-commands). Only `run` takes `--rehearse-failure`, and only `resume` takes `--skip`. |
+| `refused: give run, status, on, off, resume, slack-address or slack-mention` | Give one command of [the table above](#the-commands). Only `run` takes `--rehearse-failure`, and only `resume` takes `--skip`. `slack-mention` takes one id or more, or `--none` alone. |
 | `refused: run this with sudo on Mantle` | Give it with `sudo`, on Mantle. |
 | `refused: this release has no settings for the bot` | The release's `deployment.env` lacks the four settings of the bot (it was made before automatic updates), or one is not in its form. Make a new release from `release-template/deployment.env` ([section 3](#3-release-new-code)). |
 | `refused: the site serves VERSION already; go back first (update-data --back), then rehearse` | (With `run --rehearse-failure`.) See the rehearsal, step 1. |
@@ -1062,6 +1105,9 @@ stopped: ...` means a stop: Slack was told, and a person is needed.
 | `refused: set the Slack address first: sudo /mnt/new_data/web_apps/nzgd_map/auto-update slack-address` | (With `on`.) Give that command, then `on` again. |
 | `refused: Slack did not take the test message; automatic updates stay off` | (With `on`.) The line `Slack said: REASON` is above it. The address may be wrong, or the webhook removed in Slack: give `slack-address` again. |
 | `refused: that is not the address of a Slack incoming webhook; nothing was changed` | (With `slack-address`.) The address begins `https://hooks.slack.com/services/`. Copy it again from Slack. |
+| `refused: a Slack member id begins with U or W, and has capital letters and digits only; nothing was changed` | (With `slack-mention`.) One of the ids is not a member id. Copy it again from Slack ([switching on](#switching-on-for-the-first-time), step 3). What you typed is not shown. |
+| `refused: at most 10 people can be named; nothing was changed` | (With `slack-mention`.) Give 10 ids or fewer. |
+| `refused: Slack did not take the test message; nothing was changed` | (With `slack-mention`.) The line `Slack said: REASON` is above it. The people named before are still named. The address may be wrong, or the webhook removed in Slack: give `slack-address` again, then `slack-mention`. |
 | `refused: automatic updates are not stopped`<br>`refused: the note names no version to skip` | (With `resume`.) The first: nothing to do. The second: give `resume` without `--skip`. |
 | `refused: a run works now; give the command again when it has ended` | (With `resume`.) Wait some minutes, then give it again. |
 | `done: the site serves VERSION; before it served BEFORE` | A run put the version on. Slack was told. |
@@ -1076,6 +1122,8 @@ stopped: ...` means a stop: Slack was told, and a person is needed.
 | `done: automatic updates are on; the next look is within the hour`<br>`done: automatic updates are off` | `on` or `off` did what was asked. Where `off` could not tell Slack, the line `The team was not told: REASON` is above it. |
 | `done: automatic updates go on; VERSION is left out, and the next version is awaited`<br>`done: automatic updates go on; VERSION was dealt with before, and the next version is awaited`<br>`done: automatic updates go on; VERSION is tried again at the next look`<br>`done: automatic updates go on; the bot's last version is looked at again at the next look` | `resume` took away the stop. The words say what happens to the version. |
 | `done: the Slack address is set; its value is not printed` | `slack-address` did what was asked. |
+| `done: the people to name are set (NUMBER); a test message that names them is in Slack`<br>`done: the people to name are set (NUMBER); no test message was sent, for there is no usable Slack address` | `slack-mention` did what was asked: from now on, the messages that need a person name these NUMBER people. After the second line, give `slack-address` ([switching on](#switching-on-for-the-first-time), step 2): until then no message reaches Slack. |
+| `done: nobody is named in the messages now` | `slack-mention --none` did what was asked. |
 
 The line `A message waits for Slack: REASON` may stand above any last line: Slack
 did not take a message, and the next run sends it again.
@@ -1155,7 +1203,7 @@ The hourly run never:
 
 ### Where the detail is
 
-Slack and the note `STOPPED` hold fixed words, names of versions and times only, on purpose. The detail is
+Slack and the note `STOPPED` hold fixed words, names of versions and times only (and, in Slack, the people named), on purpose. The detail is
 in the journal: what the scripts printed, and the app's own words where it
 refused a version. This holds for runs of the timer. A command that you give
 by hand prints to your terminal instead.
@@ -1167,5 +1215,5 @@ sudo journalctl -u nzgd_map-auto-update.service -n 200 --no-pager
 `status` says how things are now, and changes nothing. The files of
 `auto-update-state/` are: `seen` (the last version of the bot that was dealt
 with), `trying` (the version that a run is putting on), `STOPPED`,
-`could-not-work`, `untold` (messages that wait) and `last-run` (when the last
-run ended, and how).
+`could-not-work`, `untold` (messages that wait, with the people that they name)
+and `last-run` (when the last run ended, and how).

@@ -8,10 +8,11 @@ fails here. A value that a script fills in ($update_version, ${NAME}, $1) is
 any word on the page: VERSION, RELEASE, FOLDER. The lines that
 container-service.sh writes to the journal are held to the guide in the same
 way. Of auto-update.sh the guide also gives every message to the team's Slack
-channel, every command that it accepts, every line that its status prints and
-every reason for an hour without work, and the command with which it asks the
-bot (as a person gives it by hand), and the link of its messages names a
-heading of the guide.
+channel (and what ends one where the file of the people cannot be used), every
+command that it accepts, every line that its status prints and every reason
+for an hour without work, and the command with which it asks the bot (as a
+person gives it by hand), and the link of its messages names a heading of the
+guide.
 """
 
 import ast
@@ -360,7 +361,10 @@ def test_no_page_names_what_the_app_no_longer_reads(page: Path) -> None:
 def auto_messages() -> list[str]:
     """Every message that auto-update.sh sends to the team's channel, as Slack
     shows it: the words of its function auto_message, with the link as its
-    text. The failure that a rehearsal makes is given as that rehearsal's."""
+    text. The failure that a rehearsal makes is given as that rehearsal's. A
+    message that asks for a person (the one that ends with the link) ends with
+    the people it names ($named): it is given as it is where nobody is named,
+    and the guide says once what comes after the link."""
     text = AUTO_UPDATE.read_text()
     body = function_body(text, "auto_message")
     stopped = re.search(r'stopped="([^"]*)"', body)
@@ -370,11 +374,25 @@ def auto_messages() -> list[str]:
     assert stopped and link and website and rehearsal
     found = []
     for kind, words in re.findall(r'^\s+(\w+)\) echo "(.*)" ;;$', body, re.MULTILINE):
+        # The people are named after the link, and in no other message.
+        assert ("$auto_link" in words) == words.endswith("$auto_link$named"), kind
+        assert words.count("$named") == words.count("$auto_link"), kind
+        words = words.replace("$named", "")
         words = words.replace("$stopped", stopped[1]).replace("$auto_link", link[1])
         found.append(words.replace("$auto_website", website[1]))
         if kind == "put_back":
             found.append(words.replace("$auto_website", rehearsal[1]))
-    assert len(found) == 11
+    assert len(found) == 12
+    return found
+
+
+def named_words() -> list[str]:
+    """What auto-update.sh puts after the link of a message that asks for a
+    person, where the file of the people cannot be used: a sentence in
+    brackets, as Slack shows it."""
+    body = function_body(AUTO_UPDATE.read_text(), "auto_message")
+    found = re.findall(r'named=" (\(The file [^"$]*\))"', body)
+    assert len(found) == 1
     return found
 
 
@@ -388,11 +406,17 @@ def auto_commands() -> list[str]:
         re.MULTILINE | re.DOTALL,
     )
     assert match, "the dispatch of auto-update.sh is not where the test expects it"
-    found = [
-        " ".join(part for part in found if part)
-        for found in re.findall(r"\d:([a-z-]+):(--[a-z-]+)?", match.group(1))
-    ]
-    assert len(found) == 8
+    found = []
+    for count, name, option in re.findall(
+        r"(\d|\*):([a-z-]+):(--[a-z-]+|\*)?", match.group(1)
+    ):
+        if "*" in (count, option):
+            # Any number of arguments after the name: the ids of people.
+            assert (count, option) == ("*", "*"), name
+            found.append(f"{name} ID [ID ...]")
+        else:
+            found.append(" ".join(part for part in (name, option) if part))
+    assert len(found) == 10
     return found
 
 
@@ -404,6 +428,11 @@ def test_every_message_to_the_team_is_on_the_guide() -> None:
         if not any(as_pattern(message).fullmatch(seen) for seen in on_page)
     ]
     assert missing == []
+
+
+def test_the_guide_says_what_ends_a_message_where_the_people_cannot_be_named() -> None:
+    on_page = shown(GUIDE)
+    assert [words for words in named_words() if words not in on_page] == []
 
 
 def test_the_guide_gives_no_message_to_the_team_that_nothing_sends() -> None:
@@ -435,7 +464,7 @@ def status_lines() -> list[str]:
     found = [
         AUTO_CALL.sub(r"$\1", line) for line in re.findall(r'auto_say "([^"]*)"', body)
     ]
-    assert len(found) == 15
+    assert len(found) == 18
     return found
 
 

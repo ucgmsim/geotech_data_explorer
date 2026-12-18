@@ -59,7 +59,7 @@ NOW_UTC = "2027-01-15T08:00:00Z"
 LATER, LATER_BUILD = "2027-02-01_gex-1.0.0", "2027-02-01T00:00:00Z-later05"
 
 DONE = f"done: the site serves {NEW}; before it served {OLD}"
-USAGE = "refused: give run, status, on, off, resume or slack-address"
+USAGE = "refused: give run, status, on, off, resume, slack-address or slack-mention"
 UNREADABLE = "the bot's status could not be read"
 UNKNOWN_FORM = "the bot's status has a form this release does not know"
 BUSY = "another command held the data"
@@ -114,6 +114,28 @@ MESSAGES = {
         f"({{new}}). It keeps trying. {LINK}"
     ),
 }
+# The people to name in Slack: made-up member ids, and how a message names them.
+PEOPLE = ["U0000000001", "W0000000002"]
+NAMED = " (<@U0000000001> <@W0000000002>)"
+NAMES_NO_ONE = " (The file slack_mention cannot be used, so this message names no one.)"
+PEOPLE_TEST = (
+    "Website: test message. These people are named when automatic updates "
+    "need a person: "
+)
+PEOPLE_SET = (
+    "done: the people to name are set ({count}); a test message that names them "
+    "is in Slack"
+)
+PEOPLE_SET_UNSENT = (
+    "done: the people to name are set ({count}); no test message was sent, for "
+    "there is no usable Slack address"
+)
+NOT_AN_ID = (
+    "refused: a Slack member id begins with U or W, and has capital letters and "
+    "digits only; nothing was changed"
+)
+TOO_MANY = "refused: at most 10 people can be named; nothing was changed"
+NOBODY = "done: nobody is named in the messages now"
 
 
 class Site(UpdateDataSite):
@@ -214,6 +236,28 @@ class Site(UpdateDataSite):
         owners = self.state()["owners"]
         self.set(owners={**owners, f"{found.st_dev}:{found.st_ino}": owner})
         return path
+
+    def set_people(
+        self,
+        text: str | bytes,
+        mode: int = 0o600,
+        owner: str = "root:root",
+        name: str = "slack_mention",
+    ) -> Path:
+        """Write the file of the people to name (TEXT), as root's, 600."""
+        folder = self.base / "secret"
+        folder.mkdir(exist_ok=True)
+        path = folder / name
+        path.write_bytes(text if isinstance(text, bytes) else text.encode())
+        path.chmod(mode)
+        found = path.stat()
+        owners = self.state()["owners"]
+        self.set(owners={**owners, f"{found.st_dev}:{found.st_ino}": owner})
+        return path
+
+    def secrets(self) -> list[str]:
+        """The names in the folder secret/."""
+        return sorted(path.name for path in (self.base / "secret").iterdir())
 
     def slack_calls(self, run: Run) -> list[list[str]]:
         """The calls of the posting that setpriv was given."""
@@ -1294,6 +1338,365 @@ def test_the_address_is_set_only_with_sudo_on_mantle(site: Site, who: dict[str, 
     assert not (site.base / "secret").exists()
 
 
+# ------------------------------------------------------ the people to name
+
+USABLE = "U0000000001\nW0000000002\n"
+ELEVEN = [f"U00000000{number:02}" for number in range(11)]
+
+
+def test_the_people_are_set_and_a_test_message_names_them(site: Site):
+    site.set_address()
+    site.set_people("U0000000009\n")  # an earlier list: it is replaced
+    run = site.run("slack-mention", *PEOPLE)
+    assert run.returncode == 0, run.output
+    assert run.last == PEOPLE_SET.format(count=2)
+    folder, path = site.base / "secret", site.base / "secret/slack_mention"
+    assert path.read_text() == USABLE
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert folder.stat().st_mode & 0o777 == 0o700
+    assert site.owner(path) == "root:root" and site.owner(folder) == "root:root"
+    assert site.secrets() == ["slack_mention", "slack_webhook"]
+    # It names the people just given, not those of the file before.
+    assert run.state["posted"] == [
+        (ADDRESS, PEOPLE_TEST + "<@U0000000001> <@W0000000002>")
+    ]
+    # Told at once, never through untold; no lock, and the bot is not asked.
+    assert not site.state_folder.exists()
+    assert run.state["gex_ran"] == []
+    assert ADDRESS not in run.output
+
+
+@pytest.mark.parametrize("address", ["none", "not usable"])
+def test_the_people_are_set_without_a_usable_address_and_without_bot_settings(
+    site: Site, address: str
+):
+    env = site.release / "deployment.env"
+    env.write_text(
+        "".join(
+            line + "\n"
+            for line in env.read_text().splitlines()
+            if not line.startswith("NZGD_MAP_BOT_")
+        )
+    )
+    if address == "not usable":
+        site.set_address(mode=0o644)
+    run = site.run("slack-mention", *PEOPLE)
+    assert run.returncode == 0, run.output
+    assert run.last == PEOPLE_SET_UNSENT.format(count=2)
+    assert (site.base / "secret/slack_mention").read_text() == USABLE
+    assert run.state["posted"] == [] and site.slack_calls(run) == []
+    assert not site.state_folder.exists()
+
+
+def test_the_people_are_not_set_where_slack_does_not_take_the_test_message(
+    site: Site,
+):
+    site.set_address()
+    path = site.set_people("# the team\r\nU0000000009\n")
+    before = path.read_bytes()
+    run = site.run("slack-mention", *PEOPLE, slack="down")
+    assert run.returncode == 1
+    assert f"Slack said: {DOWN}" in run.lines
+    assert run.last == (
+        "refused: Slack did not take the test message; nothing was changed"
+    )
+    assert path.read_bytes() == before
+    assert site.secrets() == ["slack_mention", "slack_webhook"]
+    assert run.state["posted"] == []
+
+
+@pytest.mark.parametrize(
+    "arguments, last",
+    [
+        (["u0000000001"], NOT_AN_ID),
+        (["U0000000001", "U00000<0001"], NOT_AN_ID),
+        (["U00000>0001"], NOT_AN_ID),
+        (["U00000 0001"], NOT_AN_ID),
+        (["<!channel>"], NOT_AN_ID),
+        (["U0000000001\nW0000000002"], NOT_AN_ID),
+        (["U123"], NOT_AN_ID),
+        (["U" + "0" * 21], NOT_AN_ID),
+        ([""], NOT_AN_ID),
+        (ELEVEN, TOO_MANY),
+        ([], USAGE),
+        (["--none", "U0000000001"], USAGE),
+        (["U0000000001", "--none"], USAGE),
+        (["--other"], USAGE),
+        (["U0000000001", "-x"], USAGE),
+    ],
+    ids=[
+        "small letters",
+        "a <",
+        "a >",
+        "a space",
+        "the whole channel",
+        "a newline",
+        "too short",
+        "too long",
+        "empty",
+        "eleven people",
+        "no id",
+        "--none and an id",
+        "an id and --none",
+        "another option",
+        "an id and an option",
+    ],
+)
+def test_other_people_are_refused_and_nothing_typed_is_shown(
+    site: Site, arguments: list[str], last: str
+):
+    site.set_address()
+    path = site.set_people("U0000000009\n")
+    before = path.read_bytes()
+    run = site.run("slack-mention", *arguments)
+    assert run.returncode == 1
+    assert run.lines == [last]
+    assert path.read_bytes() == before
+    assert site.secrets() == ["slack_mention", "slack_webhook"]
+    assert run.state["posted"] == [] and site.slack_calls(run) == []
+    assert [typed for typed in arguments if typed and typed in run.output] == []
+
+
+@pytest.mark.parametrize("who", [{"uid": "1000"}, {"hostname": "hypocentre"}])
+def test_the_people_are_set_only_with_sudo_on_mantle(site: Site, who: dict[str, str]):
+    run = site.run("slack-mention", *PEOPLE, **who)
+    assert run.last == "refused: run this with sudo on Mantle"
+    assert not (site.base / "secret").exists()
+
+
+def test_the_same_id_twice_is_written_once_and_ten_people_may_be_named(site: Site):
+    site.set_address()
+    path = site.base / "secret/slack_mention"
+    run = site.run("slack-mention", "U0000000001", "W0000000002", "U0000000001")
+    assert run.returncode == 0, run.output
+    assert run.last == PEOPLE_SET.format(count=2)
+    assert path.read_text() == USABLE
+    assert run.state["posted"] == [
+        (ADDRESS, PEOPLE_TEST + "<@U0000000001> <@W0000000002>")
+    ]
+    # Ten, the shortest and the longest id among them, and one of them twice.
+    ten = ["U00000", "W" + "9" * 20, *ELEVEN[2:10]]
+    run = site.run("slack-mention", *ten, ten[0])
+    assert run.returncode == 0, run.output
+    assert run.last == PEOPLE_SET.format(count=10)
+    assert path.read_text() == "".join(member + "\n" for member in ten)
+    assert run.state["posted"][-1] == (
+        ADDRESS,
+        PEOPLE_TEST + " ".join(f"<@{member}>" for member in ten),
+    )
+
+
+def test_none_names_nobody_also_where_nobody_was_named(site: Site):
+    site.set_address()
+    path = site.set_people(USABLE)
+    for _ in range(2):
+        run = site.run("slack-mention", "--none")
+        assert run.returncode == 0, run.output
+        assert run.last == NOBODY
+        assert not path.exists()
+        assert site.secrets() == ["slack_webhook"]
+        assert run.state["posted"] == []
+    shutil.rmtree(site.base / "secret")
+    run = site.run("slack-mention", "--none")
+    assert run.returncode == 0, run.output
+    assert run.last == NOBODY
+    assert not (site.base / "secret").exists()
+
+
+def tell(site: Site, kind: str) -> tuple[Run, str]:
+    """Make the run (or the command) that tells the team about KIND: the run,
+    and its message as it is where nobody is named."""
+    if kind == "refused":
+        site.make_upload(curated_schema_version=2)
+        return site.run("run", check="real"), message("refused")
+    if kind == "put_back":
+        return site.run("run", start_faults=["fail"]), message("put_back")
+    if kind == "rehearsed put_back":
+        rehearsed = message("put_back").replace("Website:", "Website (a rehearsal):")
+        return site.run("run", "--rehearse-failure"), rehearsed
+    if kind == "down":
+        return site.run("run", every_start_fails=True), message("down")
+    if kind == "cut":
+        site.write("trying", f"{NEW}\n")
+        return site.run("run"), message("cut")
+    if kind == "named":
+        named = site.run("run", bot_status=site.answer("..", site.workspace))
+        return named, message("named")
+    if kind == "reminder":
+        site.write("STOPPED", note(site, "refused", reminded=NOW - 7 * DAY))
+        return site.run("run"), message("reminder", "2027-01-15")
+    if kind == "no_work":
+        reason = "the site is not healthy"
+        site.write(
+            "could-not-work", f"count=23\nsince=2027-01-14T08:00:00Z\nreason={reason}\n"
+        )
+        return site.run("run", health="unhealthy"), message("no_work", reason)
+    if kind == "done":
+        return site.run("run"), message("done")
+    site.install_timer(enabled=kind == "switched_off")
+    if kind == "switched_on":
+        on = "Website: test message. Automatic data updates are being switched on."
+        return site.run("on"), on
+    return site.run(
+        "off"
+    ), "Website: automatic data updates were switched off by a person."
+
+
+NEED_A_PERSON = [
+    "refused",
+    "put_back",
+    "rehearsed put_back",
+    "down",
+    "cut",
+    "named",
+    "reminder",
+    "no_work",
+]
+
+
+@pytest.mark.parametrize("people", [True, False], ids=["people", "no file"])
+@pytest.mark.parametrize(
+    "kind", [*NEED_A_PERSON, "done", "switched_on", "switched_off"]
+)
+def test_the_messages_that_need_a_person_name_the_people(
+    site: Site, kind: str, people: bool
+):
+    site.set_address()
+    if people:
+        site.set_people(USABLE)
+    run, told = tell(site, kind)
+    texts = [text for _, text in run.state["posted"]]
+    if people and kind in NEED_A_PERSON:
+        assert texts == [told + NAMED]
+    else:
+        # Where nobody is named, a message is as it was before people could be.
+        assert texts == [told]
+        assert "<@" not in texts[0]
+    website = "Website (a rehearsal): " if kind == "rehearsed put_back" else "Website: "
+    assert texts[0].startswith(website)
+
+
+@pytest.mark.parametrize(
+    "wrong",
+    [
+        "mode 644",
+        "not root's",
+        "a link to a usable file",
+        "a folder of that name",
+        "an id in small letters",
+        "a mention of the whole channel",
+        "eleven people",
+        "comments only",
+        "an empty file",
+        "more than 2000 bytes",
+        "a byte that is not ASCII",
+        "a NUL",
+        "another control character",
+    ],
+)
+def test_a_file_of_people_that_cannot_be_used_names_no_one_and_stops_the_same(
+    site: Site, wrong: str
+):
+    folder = site.base / "secret"
+    if wrong == "mode 644":
+        site.set_people(USABLE, mode=0o644)
+    elif wrong == "not root's":
+        site.set_people(USABLE, owner="nzgd_map:nzgd_map")
+    elif wrong == "a link to a usable file":
+        site.set_people(USABLE, name="people")
+        (folder / "slack_mention").symlink_to("people")
+    elif wrong == "a folder of that name":
+        (folder / "slack_mention").mkdir(parents=True)
+    else:
+        site.set_people(
+            {
+                "an id in small letters": b"U0000000001\nu0000000001\n",
+                "a mention of the whole channel": b"U0000000001\n<!channel>\n",
+                "eleven people": "".join(f"{member}\n" for member in ELEVEN).encode(),
+                "comments only": b"# the team\n\n# nobody yet\n",
+                "an empty file": b"",
+                "more than 2000 bytes": b"U0000000001\n#" + b"x" * 1987 + b"\n",
+                "a byte that is not ASCII": b"U0000000001\n# caf\xc3\xa9\n",
+                "a NUL": b"U0000000001\n\x00W0000000002\n",
+                "another control character": b"U0000000001\n\x1b[1mW0000000002\n",
+            }[wrong]
+        )
+    run = site.run("run", start_faults=["fail"])
+    # The stop is what it is without the file: its last line, status and note.
+    assert run.returncode == 1, run.output
+    assert run.last == STOPPED + WORDS["put_back"]
+    assert site.file("STOPPED") == note(site, "put_back")
+    assert site.file("trying") is None
+    assert site.untold() == [message("put_back") + NAMES_NO_ONE]
+    untold = site.file("untold") or ""
+    assert "<@" not in untold and "<!" not in untold
+    status = site.run("status", now=NOW + 60)
+    assert status.lines[8] == "Named in Slack: not usable"
+    assert "channel" not in status.output
+
+
+@pytest.mark.parametrize("size", [2000, 2001])
+def test_a_file_of_people_may_hold_2000_bytes(site: Site, size: int):
+    start = b"U0000000001\n#"
+    site.set_people(start + b"x" * (size - len(start) - 1) + b"\n")
+    assert (site.base / "secret/slack_mention").stat().st_size == size
+    run = site.run("status")
+    named = "U0000000001" if size == 2000 else "not usable"
+    assert run.lines[8] == f"Named in Slack: {named}"
+
+
+def test_a_file_of_people_may_hold_comments_blank_lines_and_windows_line_ends(
+    site: Site,
+):
+    site.set_people(
+        "# The people to name\r\n"
+        "\n"
+        "  U0000000001\t\r\n"
+        "\t \r\n"
+        "W0000000002 \r\n"
+        "  # U0000000003, away\n"
+        "U0000000001"
+    )
+    site.write("trying", f"{NEW}\n")
+    run = site.run("run")
+    assert run.last == STOPPED + WORDS["cut"]
+    assert site.untold() == [message("cut") + NAMED]
+    run = site.run("status", now=NOW + 60)
+    assert run.lines[8] == "Named in Slack: U0000000001 W0000000002"
+
+
+def test_status_says_who_is_named_and_changes_nothing(site: Site):
+    path = site.set_people(USABLE)
+    before = tree(site.base)
+    run = site.run("status")
+    assert run.lines[7:9] == [
+        "Slack address: not set",
+        "Named in Slack: U0000000001 W0000000002",
+    ]
+    assert tree(site.base) == before
+    path.chmod(0o644)
+    assert site.run("status").lines[8] == "Named in Slack: not usable"
+    path.chmod(0o600)
+    path.write_text("U0000000001\n<!channel>\n")
+    run = site.run("status")
+    assert run.lines[8] == "Named in Slack: not usable"
+    assert "channel" not in run.output
+    path.unlink()
+    run = site.run("status")
+    assert run.lines[8] == "Named in Slack: nobody"
+    assert run.state["posted"] == []
+
+
+def test_a_message_that_waits_keeps_the_people_it_was_made_with(site: Site):
+    path = site.set_people("U0000000001\n")
+    site.write("trying", f"{NEW}\n")
+    assert site.run("run").last == STOPPED + WORDS["cut"]
+    path.write_text("W0000000002\n")
+    site.set_address()
+    run = site.run("run", now=NOW + 3600)
+    assert run.state["posted"] == [(ADDRESS, message("cut") + " (<@U0000000001>)")]
+
+
 # --------------------------------------- signals and the posting (fix round 1)
 
 
@@ -1387,6 +1790,7 @@ def test_status_says_what_is_and_changes_nothing(site: Site):
         FOLDER + str(site.upload),
         "Dealt with: none",
         "Slack address: not set",
+        "Named in Slack: nobody",
         NOTHING_WAITS,
     )
     # Not even the state folder is made, and nothing is posted.
@@ -1415,6 +1819,7 @@ def test_status_says_what_is_and_changes_nothing(site: Site):
         FOLDER + str(site.upload),
         f"Dealt with: {LATER}",
         "Slack address: set",
+        "Named in Slack: nobody",
         "Messages waiting for Slack: 2",
         "Hours in a row without work: 3 (the site is not healthy)",
     )
@@ -1443,6 +1848,7 @@ def test_status_without_a_timer_a_bot_or_a_state_folder(site: Site):
         "The bot's last version: could not be read",
         "Dealt with: none",
         "Slack address: not set",
+        "Named in Slack: nobody",
         NOTHING_WAITS,
     )
     assert not site.state_folder.exists()
@@ -1939,3 +2345,5 @@ def test_the_messages_of_on_and_off_come_from_the_one_place(site: Site):
     text = (MANTLE / "auto-update.sh").read_text()
     assert 'auto_post "Website' not in text  # no literal message at a posting
     assert text.count("switched on.") == 1 and text.count("switched off by") == 1
+    assert text.count("These people are named") == 1
+    assert text.count("so this message names no one") == 1
