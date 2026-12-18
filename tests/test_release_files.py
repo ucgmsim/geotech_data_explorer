@@ -70,6 +70,10 @@ def test_the_files_of_a_release_are_written(mantle: Path, tmp_path: Path):
         "NZGD_MAP_BASE",
         "NZGD_MAP_PREVIOUS_BASE",
         "NZGD_MAP_STATIONS_NAME",
+        "NZGD_MAP_BOT_FOLDER",
+        "NZGD_MAP_BOT_GEX",
+        "NZGD_MAP_BOT_TOML",
+        "NZGD_MAP_BOT_GROUP",
     ]
     assert env["NZGD_MAP_RELEASE_ID"] == RELEASE_ID
     assert env["NZGD_MAP_IMAGE_ID"] == IMAGE_ID
@@ -213,6 +217,10 @@ def test_the_written_env_file_reads_back_as_given(mantle: Path):
         BASE,
         previous,
         "geoNet_stats+2023-06-28.ll",
+        "/mnt/new_data/geotech_bot",
+        "/mnt/new_data/geotech_bot/code/geotech_extract/.venv/bin/gex",
+        "/mnt/new_data/geotech_bot/bot.toml",
+        "geotech",
     ]
 
 

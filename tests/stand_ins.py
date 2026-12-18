@@ -16,7 +16,11 @@ which a stand-in reads faster than JSON):
 - ``install`` and ``chown`` cannot give a file to root here: they note the
   owner they were asked for, and ``stat`` answers with it;
 - ``setpriv`` runs its command as the test's user, but a path that the state
-  calls ``unreadable`` cannot be read: as if the group had no right to read it.
+  calls ``unreadable`` cannot be read: as if the group had no right to read it;
+- ``date`` tells the time that the state calls ``now`` (seconds);
+- the bot's ``gex``, put at the path that a test names, answers
+  ``bot status TOML --json`` with the state's ``bot_status``, and notes the
+  group and the folder it ran with, and the descriptors it was given.
 """
 
 import marshal
@@ -61,6 +65,7 @@ REAL_COMMANDS = [
     "realpath",
     "rm",
     "sha256sum",
+    "timeout",
 ]
 # The commands that would reach the server, or that cannot work here without
 # root: never the real ones. The scripts reach Docker only through sudo, so a
@@ -68,6 +73,7 @@ REAL_COMMANDS = [
 STAND_INS = [
     "chown",
     "curl",
+    "date",
     "hostname",
     "id",
     "install",
@@ -433,6 +439,34 @@ def setpriv(state, args):
     os.execvpe(command[0], command, {**os.environ, "NZGD_TEST_RAN_AS": group})
 
 
+def bot_status(state):
+    # The bot's gex: it notes the group it ran with (none where root ran it),
+    # the folder it ran in, and the descriptors it was given beyond the first
+    # three. As a real program, it ends at once where its reader went away.
+    _signal.signal(_signal.SIGPIPE, _signal.SIG_DFL)
+    given = []
+    for descriptor in range(3, 256):
+        try:
+            os.fstat(descriptor)
+        except OSError:
+            continue
+        given.append(descriptor)
+    ran = [os.environ.get("NZGD_TEST_RAN_AS"), os.getcwd(), given]
+    change(lambda state: state["gex_ran"].append(ran))
+    wait_if_asked("gex")
+    answer = state["bot_status"]
+    if answer == "fail":
+        print("Error: the bot's memory cannot be read (a stand-in's answer)",
+              file=sys.stderr)
+        sys.exit(1)
+    if answer == "garbage":
+        print("this is not JSON {")
+        return
+    import json
+
+    print(json.dumps(answer))
+
+
 def journal(state):
     link = os.path.join(state["base"], "data", "current")
     try:
@@ -579,6 +613,13 @@ elif command == "install":
     install(state)
 elif command == "sleep":
     pass
+elif command == "date" and args == ["+%s"]:
+    print(state["now"])
+elif command == "date" and args == ["-u", "+%Y-%m-%dT%H:%M:%SZ"]:
+    print(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(state["now"])))
+elif command == "gex" and args[:2] == ["bot", "status"] and args[3:] == ["--json"] \
+        and len(args) == 4:
+    bot_status(state)
 elif command == "setpriv":
     setpriv(state, args)
 elif command in state["pass_through"]:
@@ -710,6 +751,10 @@ class Machine:
                     "port_used": False,
                     "unreadable": [],
                     "groups_asked": [],
+                    # 2027-01-15T08:00:00Z
+                    "now": 1800000000,
+                    "bot_status": "fail",
+                    "gex_ran": [],
                     "unit": "",
                     "loaded_unit": None,
                     "base": "",
@@ -730,7 +775,12 @@ class Machine:
 
     def stand_in(self, name: str) -> None:
         """Put the stand-in in the place of a command."""
-        path = self.bin / name
+        self.stand_in_at(self.bin / name)
+
+    @staticmethod
+    def stand_in_at(path: Path) -> None:
+        """Put the stand-in at PATH; it acts as the command of PATH's name."""
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.unlink(missing_ok=True)
         path.write_text(f"#!{sys.executable} -S\n" + STAND_IN)
         path.chmod(0o755)

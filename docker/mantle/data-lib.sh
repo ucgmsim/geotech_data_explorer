@@ -75,6 +75,13 @@ print(rows[0][0])
 PY
 }
 
+# Succeed where NAME has the form of a version of the bot: a date, "_gex-" and
+# the version of the bot's code (2027-01-09_gex-1.0.0). Such a name is used as
+# the name of its folder under data/, and may be told to the team.
+data_is_bot_version() {  # NAME
+    [[ $1 =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}_gex-[A-Za-z0-9._+-]+$ ]]
+}
+
 # Print the name of FOLDER's version under data/: the folder's own name where
 # it is a version of the bot (2027-01-09_gex-1.0.0); else "build-" and the
 # build id without its colons (build-2026-12-11T105811Z-cc80f21). Fail where
@@ -82,7 +89,7 @@ PY
 data_version_of() {  # FOLDER
     local name build
     name=$(basename -- "$1") || return 1
-    if [[ ! $name =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}_gex-[A-Za-z0-9._+-]+$ ]]; then
+    if ! data_is_bot_version "$name"; then
         build=$(data_build_id "$1") || return 1
         name=build-${build//:/}
         [[ $name =~ ^[A-Za-z0-9._+-]{1,200}$ ]] || return 1
@@ -102,7 +109,7 @@ data_name() {  # FOLDER
         # version's (data_version_of then reads nothing).
         data_refusal="refused: with --read-group the folder must be named as a version of the bot"
         own=$(basename -- "$source") || return 1
-        [[ $own =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}_gex-[A-Za-z0-9._+-]+$ ]] || return 1
+        data_is_bot_version "$own" || return 1
     fi
     inside=$(realpath -m -- "$data_base/data") || return 1
     if [[ $source == "$inside" || $source == "$inside"/* ]]; then

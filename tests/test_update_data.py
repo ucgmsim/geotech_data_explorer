@@ -66,6 +66,9 @@ OLDER = "These older folders are no longer used and may be removed by hand:"
 class Site(Machine):
     """A base folder as Mantle has it, a release, the source and the stand-ins."""
 
+    # The scripts copied into the release; the tests of auto-update add theirs.
+    scripts: tuple[str, ...] = ("update-data.sh", "data-lib.sh")
+
     def __init__(self, tmp_path: Path) -> None:
         folder = tmp_path.resolve()
         self.base = folder / "base"
@@ -99,7 +102,7 @@ class Site(Machine):
             "/usr/bin/docker": "docker",
         }
         seen = set()
-        for name in ["update-data.sh", "data-lib.sh"]:
+        for name in self.scripts:
             text = (MANTLE / name).read_text()
             for old, new in replaced.items():
                 seen.update([old] if old in text else [])
