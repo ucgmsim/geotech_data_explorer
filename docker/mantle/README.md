@@ -136,8 +136,23 @@ About once a month the bot of the package `geotech_extract` (repository
 [ucgmsim/geotech_extract](https://github.com/ucgmsim/geotech_extract)) makes a
 new version. To put it on the site:
 
-**1. Find the version's folder.** Ask the bot for the last version that is up.
-The bot's own guide,
+**1. Find the version's folder.** Ask for the bot's last finished version and
+its folder:
+
+```bash
+sudo /mnt/new_data/web_apps/nzgd_map/auto-update status
+```
+
+Its line `The bot's last version: VERSION` names the version. The next line,
+`The folder of that version: FOLDER`, names its folder,
+`WORKSPACE/upload/VERSION`, with a `SHA256SUMS.txt` beside the databases.
+`status` checks that folder as the hourly run checks it
+([section 9](#9-automatic-updates)). If the line says
+`The folder of that version: cannot be used`, do not take the version: tell the
+people who look after the bot.
+
+A person who is in the bot's group may also ask the bot directly, without
+`sudo`. The bot's own guide,
 [docs/the-bot.md](https://github.com/ucgmsim/geotech_extract/blob/main/docs/the-bot.md),
 says where the bot's folder and its program `gex` are.
 
@@ -146,17 +161,39 @@ gex bot status "<bot folder>/bot.toml"
 ```
 
 Its line `Last version that is up: VERSION, since TIME, built in WORKSPACE.`
-gives both names: the folder is `WORKSPACE/upload/VERSION`, with a
-`SHA256SUMS.txt` beside the databases. Take no other folder, not even a newer
-one: a version's folder is there before the bot has finished with it. If you
-may not read the bot's folder, give the command with `sudo` and the full path
-of `gex`. Never change a file there: it is the build's own file under a second
-name. For a build made by hand, give its `databases/` folder; the other files in
-it are left alone.
+gives both names: the folder is `WORKSPACE/upload/VERSION`. Never give the
+bot's `gex` with `sudo`: root would then run a program that the bot's account
+can change.
+
+Take no other folder, not even a newer one: a version's folder is there before
+the bot has finished with it. Never change a file there: it is the build's own
+file under a second name. For a build made by hand, give its `databases/`
+folder; the other files in it are left alone.
 
 **2. Give the command**, with that folder in place of FOLDER. Give it inside
 `tmux` (or `screen`), so that a lost connection does not stop it; `tmux attach`
-shows it again.
+shows it again. For a version of the bot:
+
+```bash
+sudo /mnt/new_data/web_apps/nzgd_map/update-data --read-group GROUP FOLDER
+```
+
+GROUP is the value of `NZGD_MAP_BOT_GROUP` in the `deployment.env` of the
+release that runs (`geotech` in `release-template/deployment.env`). This
+command shows it, with RELEASE the release that runs
+([section 1](#1-what-runs-where) says how to see it):
+
+```bash
+grep NZGD_MAP_BOT_GROUP= /mnt/new_data/web_apps/nzgd_map/releases/RELEASE/deployment.env
+```
+
+With `--read-group`, every file of FOLDER is read with the rights of the group
+GROUP only (as the user `nobody`). Root then opens no file of the bot's folder,
+so that a link put there cannot make root read another file. FOLDER must then
+be the version's own folder, named as the bot names it, and hold
+`SHA256SUMS.txt`.
+
+For a build made by hand, give the command without `--read-group`:
 
 ```bash
 sudo /mnt/new_data/web_apps/nzgd_map/update-data FOLDER
@@ -174,24 +211,18 @@ When all is well, it ends:
 done: the site serves VERSION (build BUILD); before it served BEFORE
 ```
 
+Above that line it may list older versions that are no longer used (see
+[section 7](#7-what-may-be-removed-by-hand)).
+
 To see that the way back works, give `update-data --rehearse-failure FOLDER`.
 It does everything as above up to the check that the site serves the new
 version, then puts the site back on the old one. It ends
 `failed: a rehearsal: the site was taken to VERSION and put back; it serves BEFORE again`.
 
-`update-data --read-group GROUP FOLDER` is for a folder that another account
-owns, such as the bot's: every file of FOLDER is read with the rights of the
-group GROUP only (as the user `nobody`), never as root, so that a link put in
-that folder cannot make root read another file. FOLDER must then be the
-version's own folder, named as the bot names it, and hold `SHA256SUMS.txt`.
-
 Exit status 75 means "not now": nothing was changed, and nothing is wrong with
 the version. It is given where another command holds the data, where the
 release is not the one that runs, and where the site serves the version
 already. Automatic updates take it as no cause to stop.
-
-Above that line it may list older versions that are no longer used (see
-[section 7](#7-what-may-be-removed-by-hand)).
 
 Each new version of the bot is also put on the site by itself, with this same
 command and the two options above: [section 9](#9-automatic-updates). By hand
@@ -214,6 +245,23 @@ sudo /mnt/new_data/web_apps/nzgd_map/update-data --back
 It checks that version with the app's code first. When all is well, it ends
 `done: the site serves VERSION again (build BUILD)`. Given again, it goes
 forward again: the two versions change places.
+
+**After going back, where automatic updates are on**
+([section 9](#9-automatic-updates)), give:
+
+```bash
+sudo /mnt/new_data/web_apps/nzgd_map/auto-update status
+```
+
+Where its line `Dealt with: VERSION` names the same version as its line
+`The bot's last version: VERSION`, the hourly run leaves the site alone until
+the bot's next version. Where it does not, the next hourly run puts the bot's
+last version on the site again. To keep the site as it is, switch automatic
+updates off at once:
+
+```bash
+sudo /mnt/new_data/web_apps/nzgd_map/auto-update off
+```
 
 **Every other last line of `update-data`:**
 
@@ -402,6 +450,14 @@ installed together with a version of the data, add `--with-data`
 base folder, the rollback removes this base folder's `update-data`: use that
 of the other base folder, if it has one.
 
+Where PREVIOUS has no automatic updates (it was made before them, or it is in
+another base folder), the rollback switches them off. It removes their two
+units and the link `auto-update`, and says
+`Automatic updates are off now, and their units are removed: release PREVIOUS has none.`
+No message goes to Slack about it: tell the team yourself. Where the rollback,
+given again, finds PREVIOUS up and only switches automatic updates off, it says
+`Release PREVIOUS serves already; only automatic updates were switched off.`
+
 ### If neither release came up
 
 The installer ended with
@@ -526,7 +582,29 @@ line: its longitude, latitude and name, separated by spaces.
 
 **What to copy:** a version (or take one from the group's storage); the
 station file, from this repository; and, to keep visitors' sessions, the
-session key, `runtime/container.env`. Nothing else.
+session key, `runtime/container.env`. For automatic updates
+([section 9](#9-automatic-updates)), also the Slack address,
+`secret/slack_webhook`, and the folder `auto-update-state/`. Nothing else.
+
+Keep their owners and modes. The folder `secret/` is root's, mode 700, and
+`secret/slack_webhook` is root's, mode 600. The folder `auto-update-state/` is
+root's, mode 755, and its files are root's, mode 644. In place of copying the
+Slack address, you may give it again once the release is installed:
+
+```bash
+sudo /mnt/new_data/web_apps/nzgd_map/auto-update slack-address
+```
+
+Without the Slack address, no message of the hourly run reaches the team: each
+one waits, and nobody hears of a stop. Without `auto-update-state/`, the hourly
+run begins anew. After the move, look:
+
+```bash
+sudo /mnt/new_data/web_apps/nzgd_map/auto-update status
+```
+
+It must say `Slack address: set`, and, after the next hourly run,
+`Messages waiting for Slack: 0`.
 
 **What to make anew:** the account `nzgd_map` with its own rootless Docker; the
 unit (the installer installs it); and the route on the proxy, 2p, where the
@@ -774,11 +852,47 @@ names the release that runs).
 | `sudo /mnt/new_data/web_apps/nzgd_map/auto-update resume --skip` | Goes on after a stop, and leaves out the version that stopped it. |
 | `sudo /mnt/new_data/web_apps/nzgd_map/auto-update slack-address` | Sets the Slack address. It asks for it, and shows nothing. |
 
-`status` says, in this order: whether automatic updates are on, off or not
-installed; whether they are stopped (and since when, why and for which
-version); what the site serves; the bot's last version; the version that was
-dealt with last; whether the Slack address is set; how many messages wait for
-Slack; and, where there are some, the hours in a row without work.
+`status` prints these lines, in this order. Its last line is its first line
+again, after `done: `.
+
+| Line of `status` | What it says |
+| --- | --- |
+| `Automatic updates: on`<br>`Automatic updates: off`<br>`Automatic updates: not installed` | Whether the timer is switched on, off, or not installed. |
+| `Last hourly run: TIME, ended HOW`<br>`Last hourly run: none yet` | When the last hourly run ended (TIME is in UTC), and whether its last line began with `done`, `refused` or `failed` (HOW). See [How to see that it is alive](#how-to-see-that-it-is-alive). |
+| `Stopped: no`<br>`Stopped: since TIME, WHY, VERSION; to go on: COMMAND` | Whether automatic updates are stopped. If so: since when, why, for which version, and the command that goes on ([Stopping and going on](#stopping-and-going-on)). A rehearsal's stop says `(a rehearsal)` after the version. |
+| `The site serves: VERSION` | The version that `data/current` names. |
+| `The bot's last version: VERSION` | The bot's last finished version. In place of VERSION it may say `none yet`, or `could not be read`. |
+| `The folder of that version: FOLDER`<br>`The folder of that version: cannot be used` | Only where the bot names a version: its folder, checked as the hourly run checks it. FOLDER is what to give `update-data` by hand ([section 2](#2-update-the-data)). `cannot be used`: the hourly run stops on this version, unless it dealt with it before. Tell the people who look after the bot. |
+| `Dealt with: VERSION` | The last version of the bot that the hourly run dealt with, or `none`. The hourly run does not act on that version again. |
+| `Slack address: set` | In place of `set` it may say `not set`, or `not usable` (the file is not root's, of mode 600). |
+| `Messages waiting for Slack: NUMBER` | The messages that Slack has not taken yet (at most 20). |
+| `Hours in a row without work: NUMBER (REASON)` | Only where there are some: see [Nothing this hour](#nothing-this-hour). |
+
+### How to see that it is alive
+
+While the timer is on, it starts the hourly run once an hour. Two commands
+show that it does:
+
+```bash
+sudo /mnt/new_data/web_apps/nzgd_map/auto-update status
+```
+
+Its line `Last hourly run: TIME, ended HOW` says when the last hourly run ended.
+TIME is in UTC. While the timer is on, TIME is not much more than an hour ago.
+If it is older, read the journal of the hourly run:
+`sudo journalctl -u nzgd_map-auto-update.service -n 40 --no-pager`.
+
+```bash
+systemctl list-timers nzgd_map-auto-update.timer
+```
+
+It shows when the timer last started the hourly run, and when it starts it
+next.
+
+What to expect: after the bot's message in Slack that a new version is up, the
+message `Website: now shows the data of VERSION (before: BEFORE).` follows
+within about an hour, plus the minutes that the copy takes. If it has not come
+by the next day, give `status`, and read its lines in the table above.
 
 ### Stopping and going on
 
@@ -796,9 +910,15 @@ Look first (the journal, [below](#where-the-detail-is)), then give one of:
 After either, the next run looks at the bot again. To see it at once, give
 `sudo /mnt/new_data/web_apps/nzgd_map/auto-update run`.
 
-The hourly run acts on each version of the bot once. After you went back by
-hand (`update-data --back`), or put other data on by hand, the hourly run
-leaves the site alone until the bot's next version.
+The hourly run acts on each version of the bot once: it does not act again on
+the version that the line `Dealt with:` of `status` names. After you went back
+by hand (`update-data --back`), or put other data on by hand, give
+`sudo /mnt/new_data/web_apps/nzgd_map/auto-update status`.
+Where its line `Dealt with: VERSION` names the same version as its line
+`The bot's last version: VERSION`, the hourly run leaves the site alone until
+the bot's next version. Where it does not, the next hourly run puts the bot's
+last version on the site again. To keep the site as it is, give
+`sudo /mnt/new_data/web_apps/nzgd_map/auto-update off` at once.
 
 ### Switching on for the first time
 
@@ -835,9 +955,13 @@ your terminal, not to the journal.
 
 1. The bot's last version must be on the server, and the site must not serve
    it. `status` shows both. If the site serves it, go back first, with
-   `sudo /mnt/new_data/web_apps/nzgd_map/update-data --back`.
-2. Give `sudo /mnt/new_data/web_apps/nzgd_map/auto-update run --rehearse-failure`. The site goes to the new
-   data, and comes back. The hourly run stops. The last line is
+   `sudo /mnt/new_data/web_apps/nzgd_map/update-data --back`. Where automatic updates
+   are on, then look at `status` as the end of
+   [Stopping and going on](#stopping-and-going-on) says.
+2. Give `sudo /mnt/new_data/web_apps/nzgd_map/auto-update run --rehearse-failure`.
+   Give it inside `tmux` (or `screen`), so that a lost connection does not
+   stop it; `tmux attach` shows it again. The site goes to the new data, and
+   comes back. The hourly run stops. The last line is
    `failed: automatic updates are stopped: the site did not come up on the version and was put back`.
    Slack gets the message `Website (a rehearsal): did not come up on VERSION and was put back on BEFORE. Automatic updates are stopped until a person has looked. What to do`.
    Only this message carries the words "a rehearsal": any other message during
@@ -852,7 +976,21 @@ your terminal, not to the journal.
      and step 1 took the site back from it. The last line is
      `done: automatic updates go on; VERSION was dealt with before, and the next version is awaited`.
 5. Give `sudo /mnt/new_data/web_apps/nzgd_map/auto-update on`. The test message arrives in Slack, and the last line is `done: automatic updates are on; the next look is within the hour`.
-6. Give `sudo /mnt/new_data/web_apps/nzgd_map/auto-update run`, or wait for the hour.
+6. Start one hourly run through its unit, as the timer does. The command
+   returns when the run has ended:
+
+   ```bash
+   sudo systemctl start nzgd_map-auto-update.service
+   ```
+
+   Then read the run's lines, its last line among them, in the journal:
+
+   ```bash
+   sudo journalctl -u nzgd_map-auto-update.service -n 40 --no-pager
+   ```
+
+   A run that you give by hand has a terminal, and the unit has none. Only this
+   step shows that the unit's own way works.
    - **The first rehearsal**: the site takes the version, and Slack says so
      (`Website: now shows the data of VERSION (before: BEFORE).`).
    - **A later rehearsal**: nothing is wrong. The last line is
@@ -868,7 +1006,8 @@ your terminal, not to the journal.
 Where `on` refuses, the line says why: see the table of last lines below.
 
 **If the installer says that the units could not be installed**
-(`... could not be installed.`, or `systemctl daemon-reload failed after the units of automatic updates were installed.`),
+(`... could not be installed.`, `... auto-update could not be made a link ...`,
+or `systemctl daemon-reload failed after the units of automatic updates were installed.`),
 giving the installer again does not help: it refuses a release that is
 installed already. Give these by hand, with RELEASE the release that runs:
 
@@ -886,16 +1025,20 @@ sudo systemctl daemon-reload
 
 Where the installer said `/mnt/new_data/web_apps/nzgd_map/auto-update-state could not be made.`, give
 `sudo install -d -o root -g root -m 755 /mnt/new_data/web_apps/nzgd_map/auto-update-state`.
-Where it said `... auto-update could not be made a link ...`, give
+Where it said `... auto-update could not be made a link ...`, it installed
+no unit either. Make the link first, then give the three commands above:
 `sudo ln -sfn releases/RELEASE/auto-update.sh /mnt/new_data/web_apps/nzgd_map/auto-update`.
-Where it said `systemd-analyze refused the units of automatic updates`, the
-release itself is at fault: make a new release ([section 3](#3-release-new-code)).
+Where it said `systemd-analyze refused the units of automatic updates`, the link
+was in place: the units themselves are at fault. Make a new release
+([section 3](#3-release-new-code)).
 
 **A rollback to a release that has no automatic updates** switches the timer
-off and removes the two units and the link `auto-update`. It prints no line
-about it. The state folder and the Slack address stay. If it printed that the
-timer could not be switched off, `systemctl is-enabled nzgd_map-auto-update.timer`
-may still say `enabled` after a later install. Look with
+off and removes the two units and the link `auto-update`. It then says
+`Automatic updates are off now, and their units are removed: release PREVIOUS has none.`
+Where one of these steps failed, it says which step, in place of that line. No
+message goes to Slack about it: tell the team yourself. The state folder and
+the Slack address stay. If it printed that the timer could not be switched
+off, `systemctl is-enabled nzgd_map-auto-update.timer` may still say `enabled` after a later install. Look with
 `sudo /mnt/new_data/web_apps/nzgd_map/auto-update status`, and give
 `sudo /mnt/new_data/web_apps/nzgd_map/auto-update off`.
 
@@ -909,7 +1052,7 @@ stopped: ...` means a stop: Slack was told, and a person is needed.
 | `failed: automatic updates are stopped: the version was refused, and nothing was changed`<br>`failed: automatic updates are stopped: the site did not come up on the version and was put back`<br>`failed: automatic updates are stopped: the site did not come up on the version, and not on the data before either`<br>`failed: automatic updates are stopped: an update was cut short`<br>`failed: automatic updates are stopped: the bot names a version that cannot be used` | A stop. The same as the Slack message of that name, in [the table above](#when-slack-says-something). The third line means that the site may be down. |
 | `failed: interrupted`<br>`failed: a step failed (see the lines above)` | The hourly run was killed, or a step failed, after it began to put a version on. Nothing is stopped by this line. The next hourly run stops as cut short, and Slack says so. Look at the site ([section 1](#1-what-runs-where)). |
 | `failed: interrupted; look at the state with: sudo /mnt/new_data/web_apps/nzgd_map/auto-update status`<br>`failed: a step failed (see the lines above); look at the state with: sudo /mnt/new_data/web_apps/nzgd_map/auto-update status` | `on`, `off` or `resume` had begun to change something. Give `status`, and then the command again. |
-| `refused: interrupted; nothing was changed`<br>`refused: a step failed (see the lines above); nothing was changed` | Give the command again. The lines above say which step failed. |
+| `refused: interrupted; nothing was changed`<br>`refused: a step failed (see the lines above); nothing was changed` | Give the command again. The lines above say which step failed. For the hourly run, it counts as an hour without work ([Nothing this hour](#nothing-this-hour)). |
 | `refused: give run, status, on, off, resume or slack-address` | Give one command of [the table above](#the-commands). Only `run` takes `--rehearse-failure`, and only `resume` takes `--skip`. |
 | `refused: run this with sudo on Mantle` | Give it with `sudo`, on Mantle. |
 | `refused: this release has no settings for the bot` | The release's `deployment.env` lacks the four settings of the bot (it was made before automatic updates), or one is not in its form. Make a new release from `release-template/deployment.env` ([section 3](#3-release-new-code)). |
@@ -944,11 +1087,18 @@ the hours in a row. After 24, Slack says so, and then once each week.
 
 | Last line | What it means, and what to do |
 | --- | --- |
-| `done: nothing this hour: this release is not the one that runs` | The release of the `auto-update` link is not the one in `nzgd_map.service`. `readlink /mnt/new_data/web_apps/nzgd_map/auto-update` names the release of the link, and [section 1](#1-what-runs-where) says which release runs. An install or a rollback was not finished: ask somebody who knows these scripts. |
+| `done: nothing this hour: this release is not the one that runs` | The release of the `auto-update` link is not the one in `nzgd_map.service`. `readlink /mnt/new_data/web_apps/nzgd_map/auto-update` names the release of the link, and [section 1](#1-what-runs-where) says which release runs. Point the link at the release that runs, RELEASE: `sudo ln -sfn releases/RELEASE/auto-update.sh /mnt/new_data/web_apps/nzgd_map/auto-update`. Where the installer said that the link could not be made, also give the three commands of "If the installer says that the units could not be installed", above. Where RELEASE has no `auto-update.sh`, ask somebody who knows these scripts. |
 | `done: nothing this hour: another command held the data` | `update-data`, an install or a rollback is working, perhaps in a `tmux` that was forgotten. Or `update-data` said "not now" for another reason: this release is not the one that runs, or the site serves the version already (the journal shows its line). Wait. If it lasts for a day, look for it, and for the reason in the journal. |
 | `done: nothing this hour: the site is not healthy` | The site does not answer on its health address, or `data/current` names no folder: [section 6](#6-when-the-site-is-down-or-looks-wrong). |
 | `done: nothing this hour: the bot's status could not be read` | The bot did not answer, or the group may not read its folder. `status` says `The bot's last version: could not be read`. Tell the people who look after the bot. Check its settings in `releases/RELEASE/deployment.env` (below). |
 | `done: nothing this hour: the bot's status has a form this release does not know` | The bot's status is newer than this release can read. It needs a release of the code ([section 3](#3-release-new-code)). |
+
+One more reason has no last line of its own: `the run ended with an error`. A
+run that ends with an error before it puts a version on counts an hour too: a
+step failed, or a signal ended it (a kill, or the time limit of its unit). Its
+last line is `refused: a step failed (see the lines above); nothing was changed`
+or `refused: interrupted; nothing was changed`. The journal
+([below](#where-the-detail-is)) says which step. If it lasts, ask somebody who knows these scripts.
 
 ### What it reads, and what it never does
 
@@ -988,4 +1138,5 @@ sudo journalctl -u nzgd_map-auto-update.service -n 200 --no-pager
 `status` says how things are now, and changes nothing. The files of
 `auto-update-state/` are: `seen` (the last version of the bot that was dealt
 with), `trying` (the version that a run is putting on), `STOPPED`,
-`could-not-work` and `untold` (messages that wait).
+`could-not-work`, `untold` (messages that wait) and `last-run` (when the last
+hourly run ended, and how).

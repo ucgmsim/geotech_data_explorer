@@ -8,8 +8,9 @@ fails here. A value that a script fills in ($update_version, ${NAME}, $1) is
 any word on the page: VERSION, RELEASE, FOLDER. The lines that
 container-service.sh writes to the journal are held to the guide in the same
 way. Of auto-update.sh the guide also gives every message to the team's Slack
-channel, and every command that it accepts, and the link of its messages names
-a heading of the guide.
+channel, every command that it accepts, every line that its status prints and
+every reason for an hour without work, and the link of its messages names a
+heading of the guide.
 """
 
 import ast
@@ -414,11 +415,37 @@ def test_the_guide_gives_no_message_to_the_team_that_nothing_sends() -> None:
     assert unknown == []
 
 
-def test_every_reason_for_nothing_this_hour_is_named_on_the_guide() -> None:
-    reasons = auto_values(AUTO_UPDATE.read_text())["this hour: $1"]
-    assert len(reasons) == 7
-    text = GUIDE.read_text()
-    assert [r for r in reasons if r.removeprefix("this hour: ") not in text] == []
+def test_every_reason_for_an_hour_without_work_is_named_on_the_guide() -> None:
+    text = AUTO_UPDATE.read_text()
+    reasons = [
+        reason.removeprefix("this hour: ")
+        for reason in auto_values(text)["this hour: $1"]
+    ]
+    # A reason without a last line of its own: a run that ended with an error.
+    reasons += re.findall(r'auto_count_hour "([^"$]+)"', text)
+    assert len(reasons) == 8
+    guide = GUIDE.read_text()
+    assert [reason for reason in reasons if reason not in guide] == []
+
+
+def status_lines() -> list[str]:
+    """Every line that status prints, as the function auto_status says it."""
+    body = function_body(AUTO_UPDATE.read_text(), "auto_status")
+    found = [
+        AUTO_CALL.sub(r"$\1", line) for line in re.findall(r'auto_say "([^"]*)"', body)
+    ]
+    assert len(found) == 15
+    return found
+
+
+def test_every_line_that_status_prints_is_on_the_guide() -> None:
+    on_page = shown(GUIDE)
+    missing = [
+        line
+        for line in status_lines()
+        if not any(as_pattern(line).fullmatch(seen) for seen in on_page)
+    ]
+    assert missing == []
 
 
 def test_every_command_that_auto_update_accepts_is_on_the_guide() -> None:
