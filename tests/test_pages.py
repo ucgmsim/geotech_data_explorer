@@ -363,8 +363,8 @@ def auto_messages() -> list[str]:
     shows it: the words of its function auto_message, with the link as its
     text. The failure that a rehearsal makes is given as that rehearsal's. A
     message that asks for a person (the one that ends with the link) ends with
-    the people it names ($named): it is given as it is where nobody is named,
-    and the guide says once what comes after the link."""
+    the people it names ($people_named): it is given as it is where nobody is
+    named, and the guide says once what comes after the link."""
     text = AUTO_UPDATE.read_text()
     body = function_body(text, "auto_message")
     stopped = re.search(r'stopped="([^"]*)"', body)
@@ -375,9 +375,10 @@ def auto_messages() -> list[str]:
     found = []
     for kind, words in re.findall(r'^\s+(\w+)\) echo "(.*)" ;;$', body, re.MULTILINE):
         # The people are named after the link, and in no other message.
-        assert ("$auto_link" in words) == words.endswith("$auto_link$named"), kind
-        assert words.count("$named") == words.count("$auto_link"), kind
-        words = words.replace("$named", "")
+        ends = words.endswith("$auto_link$people_named")
+        assert ("$auto_link" in words) == ends, kind
+        assert words.count("$people_named") == words.count("$auto_link"), kind
+        words = words.replace("$people_named", "")
         words = words.replace("$stopped", stopped[1]).replace("$auto_link", link[1])
         found.append(words.replace("$auto_website", website[1]))
         if kind == "put_back":
@@ -391,7 +392,7 @@ def named_words() -> list[str]:
     person, where the file of the people cannot be used: a sentence in
     brackets, as Slack shows it."""
     body = function_body(AUTO_UPDATE.read_text(), "auto_message")
-    found = re.findall(r'named=" (\(The file [^"$]*\))"', body)
+    found = re.findall(r'\bpeople_named=" (\(The file [^"$]*\))"', body)
     assert len(found) == 1
     return found
 
@@ -433,6 +434,26 @@ def test_every_message_to_the_team_is_on_the_guide() -> None:
 def test_the_guide_says_what_ends_a_message_where_the_people_cannot_be_named() -> None:
     on_page = shown(GUIDE)
     assert [words for words in named_words() if words not in on_page] == []
+
+
+def test_the_guide_says_whom_slack_mention_and_the_rehearsal_tell() -> None:
+    text = GUIDE.read_text()
+    # slack-mention posts its test message only where an address is set.
+    rows = [
+        line
+        for line in text.splitlines()
+        if line.startswith(f"| `{AUTO_COMMAND} slack-mention ID ")
+    ]
+    assert len(rows) == 1
+    assert "sends a test message" in rows[0]
+    assert "where a Slack address is set" in rows[0]
+    # The people are named (step 3) before the rehearsal (step 4), whose
+    # message then ends with their names: the step says so where it quotes it.
+    steps = text.split("### Switching on for the first time", 1)[1]
+    assert steps.index("**3. Name the people.**") < steps.index("**4. Rehearse**")
+    quoted = "`Website (a rehearsal): did not come up on VERSION"
+    after = steps.split(quoted, 1)[1].split("\n   Only this message", 1)[0]
+    assert "names of the people of step 3" in after
 
 
 def test_the_guide_gives_no_message_to_the_team_that_nothing_sends() -> None:

@@ -386,9 +386,9 @@ auto_mentions() {  # ID...
 # holds anything that the bot or a script gave but the name of a version, and
 # that only where it has the form of one, and the member ids of the people,
 # only where they have the form of one. A message that ends with the link (it
-# needs a person) ends after it with the people to name ($named).
+# needs a person) ends after it with the people to name ($people_named).
 auto_message() {  # KIND [NEW] [OLD], or mention_test ID...
-    local new="" old="" people="" named=""
+    local new="" old="" people="" people_named=""
     local stopped="Automatic updates are stopped until a person has looked."
     if [[ $1 == mention_test ]]; then
         # The people just given to slack-mention, not those of the file.
@@ -398,8 +398,8 @@ auto_message() {  # KIND [NEW] [OLD], or mention_test ID...
         old=$(auto_shown "${3:-}")
         auto_named
         case $auto_people in
-            usable) named=" ($(auto_mentions "${auto_people_ids[@]}"))" ;;
-            "not usable") named=" (The file slack_mention cannot be used, so this message names no one.)" ;;
+            usable) people_named=" ($(auto_mentions "${auto_people_ids[@]}"))" ;;
+            "not usable") people_named=" (The file slack_mention cannot be used, so this message names no one.)" ;;
         esac
     fi
     # Only the failure that update-data was asked to make is a rehearsal's.
@@ -409,15 +409,15 @@ auto_message() {  # KIND [NEW] [OLD], or mention_test ID...
     fi
     case $1 in
         done) echo "$auto_website: now shows the data of $new (before: $old)." ;;
-        refused) echo "$auto_website: could not take $new. Nothing was changed: it still shows $old. $stopped $auto_link$named" ;;
-        put_back) echo "$auto_website: did not come up on $new and was put back on $old. $stopped $auto_link$named" ;;
-        down) echo "$auto_website: MAY BE DOWN. It did not come up on $new, and not on $old either. A person is needed now. $auto_link$named" ;;
-        cut) echo "$auto_website: an update to $new was cut short (a restart of the machine, or a kill). $stopped $auto_link$named" ;;
-        named) echo "$auto_website: the bot names a version that cannot be used. Nothing was changed. $stopped $auto_link$named" ;;
-        reminder) echo "$auto_website: automatic updates are still stopped, since ${2:-}. $auto_link$named" ;;
+        refused) echo "$auto_website: could not take $new. Nothing was changed: it still shows $old. $stopped $auto_link$people_named" ;;
+        put_back) echo "$auto_website: did not come up on $new and was put back on $old. $stopped $auto_link$people_named" ;;
+        down) echo "$auto_website: MAY BE DOWN. It did not come up on $new, and not on $old either. A person is needed now. $auto_link$people_named" ;;
+        cut) echo "$auto_website: an update to $new was cut short (a restart of the machine, or a kill). $stopped $auto_link$people_named" ;;
+        named) echo "$auto_website: the bot names a version that cannot be used. Nothing was changed. $stopped $auto_link$people_named" ;;
+        reminder) echo "$auto_website: automatic updates are still stopped, since ${2:-}. $auto_link$people_named" ;;
         switched_on) echo "$auto_website: test message. Automatic data updates are being switched on." ;;
         switched_off) echo "$auto_website: automatic data updates were switched off by a person." ;;
-        no_work) echo "$auto_website: the updater could not do its work for 24 hours in a row (${2:-}). It keeps trying. $auto_link$named" ;;
+        no_work) echo "$auto_website: the updater could not do its work for 24 hours in a row (${2:-}). It keeps trying. $auto_link$people_named" ;;
         mention_test) echo "$auto_website: test message. These people are named when automatic updates need a person: $people" ;;
     esac
 }
@@ -942,9 +942,14 @@ auto_slack_address() {
 # changed. The file is written as that of the address is: under a temporary
 # name that is renamed (the folder root's, 700; the file root's, 600). With
 # --none (auto_option), nobody is named. What was typed is never printed back:
-# an argument of another form is refused in fixed words.
+# an argument of another form is refused in fixed words. A folder in the place
+# of the file is refused first: neither the renaming nor rm would replace it,
+# and the test message would be posted for nothing.
 auto_slack_mention() {  # ID... (or --none)
     local folder=$data_base/secret id ids=() known count status=0
+    if [[ -d $folder/slack_mention && ! -L $folder/slack_mention ]]; then
+        auto_end "refused: secret/slack_mention is a folder; remove it by hand; nothing was changed"
+    fi
     if [[ $auto_option == --none ]]; then
         rm -f -- "$folder/slack_mention"
         auto_end "done: nobody is named in the messages now" 0
@@ -1197,8 +1202,10 @@ case "$#:$auto_command:${2:-}" in
         auto_rehearse=1 ;;
     2:resume:--skip) auto_option=--skip ;;
     2:slack-mention:--none) auto_option=--none ;;
-    # ID [ID ...]: at least one; auto_slack_mention checks each.
-    *:slack-mention:*) (( $# > 1 )) || auto_end "$auto_usage" ;;
+    # ID [ID ...]: at least one; auto_slack_mention checks each. Each * takes
+    # colons too ("run :slack-mention:" matches), so the command is checked.
+    *:slack-mention:*)
+        [[ $auto_command == slack-mention ]] && (( $# > 1 )) || auto_end "$auto_usage" ;;
     *) auto_end "$auto_usage" ;;
 esac
 

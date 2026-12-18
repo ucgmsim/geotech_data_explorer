@@ -835,8 +835,9 @@ instead with
 `(The file slack_mention cannot be used, so this message names no one.)`.
 The message is sent all the same; only the names are left out. `status` then
 says `Named in Slack: not usable`. To mend it, give `slack-mention` again, with
-the ids ([the commands](#the-commands)). A message that waits for Slack keeps
-the names that it was made with.
+the ids ([the commands](#the-commands)). Where `secret/slack_mention` is a
+folder, remove it by hand first. A message that waits for Slack keeps the
+names that it was made with.
 
 | Message | What it means | What to do |
 | --- | --- | --- |
@@ -872,7 +873,7 @@ names the release that runs).
 | `sudo /mnt/new_data/web_apps/nzgd_map/auto-update resume` | Goes on after a stop. |
 | `sudo /mnt/new_data/web_apps/nzgd_map/auto-update resume --skip` | Goes on after a stop, and leaves out the version that stopped it. |
 | `sudo /mnt/new_data/web_apps/nzgd_map/auto-update slack-address` | Sets the Slack address. It asks for it, and shows nothing. |
-| `sudo /mnt/new_data/web_apps/nzgd_map/auto-update slack-mention ID [ID ...]` | Sets the people whom the messages that need a person name: their Slack member ids, 10 at most ([switching on](#switching-on-for-the-first-time), step 3). It replaces the list as a whole, and sends a test message that names them. |
+| `sudo /mnt/new_data/web_apps/nzgd_map/auto-update slack-mention ID [ID ...]` | Sets the people whom the messages that need a person name: their Slack member ids, 10 at most ([switching on](#switching-on-for-the-first-time), step 3). It replaces the list as a whole and, where a Slack address is set, sends a test message that names them. |
 | `sudo /mnt/new_data/web_apps/nzgd_map/auto-update slack-mention --none` | Names nobody in the messages from now on. |
 
 `status` prints these lines, in this order. Its last line is its first line
@@ -1008,6 +1009,8 @@ your terminal, not to the journal.
    comes back. The hourly run stops. The last line is
    `failed: automatic updates are stopped: the site did not come up on the version and was put back`.
    Slack gets the message `Website (a rehearsal): did not come up on VERSION and was put back on BEFORE. Automatic updates are stopped until a person has looked. What to do`.
+   Where people are named, it ends with the names of the people of step 3, and
+   Slack tells them.
    Only this message carries the words "a rehearsal": any other message during
    a rehearsal is real.
 3. Give `sudo /mnt/new_data/web_apps/nzgd_map/auto-update run`. It says that it is stopped (`done: stopped since TIME; nothing was done`), and does nothing.
@@ -1107,6 +1110,7 @@ stopped: ...` means a stop: Slack was told, and a person is needed.
 | `refused: that is not the address of a Slack incoming webhook; nothing was changed` | (With `slack-address`.) The address begins `https://hooks.slack.com/services/`. Copy it again from Slack. |
 | `refused: a Slack member id begins with U or W, and has capital letters and digits only; nothing was changed` | (With `slack-mention`.) One of the ids is not a member id. Copy it again from Slack ([switching on](#switching-on-for-the-first-time), step 3). What you typed is not shown. |
 | `refused: at most 10 people can be named; nothing was changed` | (With `slack-mention`.) Give 10 ids or fewer. |
+| `refused: secret/slack_mention is a folder; remove it by hand; nothing was changed` | (With `slack-mention`.) Something made a folder in the place of the file of the people. Look at what it holds, remove it (`sudo rm -r /mnt/new_data/web_apps/nzgd_map/secret/slack_mention`), then give the command again. |
 | `refused: Slack did not take the test message; nothing was changed` | (With `slack-mention`.) The line `Slack said: REASON` is above it. The people named before are still named. The address may be wrong, or the webhook removed in Slack: give `slack-address` again, then `slack-mention`. |
 | `refused: automatic updates are not stopped`<br>`refused: the note names no version to skip` | (With `resume`.) The first: nothing to do. The second: give `resume` without `--skip`. |
 | `refused: a run works now; give the command again when it has ended` | (With `resume`.) Wait some minutes, then give it again. |

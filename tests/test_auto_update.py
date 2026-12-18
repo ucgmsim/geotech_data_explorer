@@ -136,6 +136,9 @@ NOT_AN_ID = (
 )
 TOO_MANY = "refused: at most 10 people can be named; nothing was changed"
 NOBODY = "done: nobody is named in the messages now"
+A_FOLDER = (
+    "refused: secret/slack_mention is a folder; remove it by hand; nothing was changed"
+)
 
 
 class Site(UpdateDataSite):
@@ -849,6 +852,14 @@ def test_it_runs_only_with_sudo_on_mantle(site: Site, who: dict[str, str]):
         ["off", ""],
         ["run", ""],
         ["resume", "--skip", "--skip"],
+        ["run", ":slack-mention:"],
+        ["off", "slack-mention:"],
+        ["on", "x:slack-mention:y", "z"],
+        ["x:slack-mention", "U0000000001"],
+        ["slack-address", ":slack-mention:"],
+        ["status", "a:slack-mention:"],
+        ["slack-mention", "--none", "U0000000001"],
+        ["slack-mention"],
     ],
 )
 def test_wrong_usage_is_refused(site: Site, arguments: list[str]):
@@ -1501,6 +1512,34 @@ def test_none_names_nobody_also_where_nobody_was_named(site: Site):
     assert run.returncode == 0, run.output
     assert run.last == NOBODY
     assert not (site.base / "secret").exists()
+
+
+@pytest.mark.parametrize("arguments", [PEOPLE, ["--none"]], ids=["ids", "--none"])
+def test_a_folder_in_the_place_of_the_people_is_refused_before_anything(
+    site: Site, arguments: list[str]
+):
+    site.set_address()
+    folder = site.base / "secret/slack_mention"
+    folder.mkdir()
+    run = site.run("slack-mention", *arguments)
+    assert run.returncode == 1
+    assert run.lines == [A_FOLDER]
+    assert folder.is_dir() and list(folder.iterdir()) == []
+    assert site.secrets() == ["slack_mention", "slack_webhook"]
+    assert run.state["posted"] == [] and site.slack_calls(run) == []
+
+
+def test_the_people_that_slack_mention_writes_are_those_that_status_reads(
+    site: Site,
+):
+    # The rules of a usable list stand twice: in the command, and in the
+    # reader of the runs and of status. What the one writes, the other takes.
+    ten = ["U00000", "W" + "9" * 20, *ELEVEN[2:10]]
+    run = site.run("slack-mention", *ten[:4], ten[1], *ten[4:])
+    assert run.returncode == 0, run.output
+    assert run.last == PEOPLE_SET_UNSENT.format(count=10)
+    status = site.run("status")
+    assert status.lines[8] == "Named in Slack: " + " ".join(ten)
 
 
 def tell(site: Site, kind: str) -> tuple[Run, str]:
