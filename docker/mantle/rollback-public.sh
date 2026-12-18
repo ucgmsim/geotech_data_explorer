@@ -15,6 +15,11 @@
 # a release that was installed together with data of another shape, where the
 # previous release cannot read the new data, nor this release the old.
 #
+# Once the previous release serves, automatic updates go with it: where it
+# has an auto-update.sh on this base, the app's auto-update command is its
+# own; where it has none, the timer is switched off, and its units and the
+# command are removed (the state of automatic updates and the secret stay).
+#
 # Given again, it changes nothing that is done already: where the previous
 # release serves already, on the data asked for, it touches nothing at all.
 #
@@ -26,6 +31,9 @@ umask 022
 
 rollback_release=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
 rollback_unit=/etc/systemd/system/nzgd_map.service
+# The units of automatic updates, which the installer of a release puts there.
+rollback_auto_service=/etc/systemd/system/nzgd_map-auto-update.service
+rollback_auto_timer=/etc/systemd/system/nzgd_map-auto-update.timer
 rollback_last=""  # the line the script ends with
 data_docker=(sudo -u nzgd_map /usr/bin/docker --host unix:///run/user/1010/docker.sock)
 data_reader=()  # root reads the source: never a command named in the environment
@@ -49,6 +57,36 @@ rollback_failed() {
     echo "The last lines of the journal of nzgd_map.service:" >&2
     journalctl -u nzgd_map.service -n 40 --no-pager >&2
     end_with "failed: release $NZGD_MAP_PREVIOUS_RELEASE_ID did not come up: look at nzgd_map.service"
+}
+
+# Once the previous release serves: its auto-update command, where it has
+# one on this base (the units are the same in every release, and stay as they
+# are, the timer on or off). Where it has none, nothing may run an
+# auto-update that it does not know: the timer is switched off first, then
+# its units are removed and systemd reloads them, and the command goes last.
+# Each step that fails says so in one line; the rollback is done all the same.
+rollback_auto_update() {
+    local unit removed=0
+    if [[ -z $rollback_update_data \
+        || ! -f $NZGD_MAP_BASE/releases/$rollback_update_data/auto-update.sh ]]; then
+        if [[ -e $rollback_auto_timer ]]; then
+            systemctl disable --now nzgd_map-auto-update.timer \
+                || echo "nzgd_map-auto-update.timer could not be switched off." >&2
+        fi
+        for unit in "$rollback_auto_timer" "$rollback_auto_service"; do
+            [[ -e $unit || -L $unit ]] || continue
+            if rm -f -- "$unit"; then
+                removed=1
+            else
+                echo "$unit could not be removed." >&2
+            fi
+        done
+        if (( removed )) && ! systemctl daemon-reload; then
+            echo "systemctl daemon-reload failed after the units of automatic updates were removed." >&2
+        fi
+    fi
+    data_link_command auto-update "$rollback_update_data" \
+        || echo "$NZGD_MAP_BASE/auto-update could not be changed." >&2
 }
 
 # Runs whenever the script ends, however it ends.
@@ -152,6 +190,7 @@ if [[ $rollback_runs == previous && ( $rollback_with_data == 0 || $rollback_vers
     && data_previous_up "$NZGD_MAP_PREVIOUS_BASE" 0 2>/dev/null; then
     data_link_update "$rollback_update_data" \
         || echo "$NZGD_MAP_BASE/update-data could not be changed." >&2
+    rollback_auto_update
     echo "Release $NZGD_MAP_PREVIOUS_RELEASE_ID serves already; nothing was changed."
     rollback_last="done: release $NZGD_MAP_PREVIOUS_RELEASE_ID serves again"
     exit 0
@@ -202,6 +241,7 @@ data_previous_up "$NZGD_MAP_PREVIOUS_BASE" || rollback_failed
 # release is on this base and has one; else there is none.
 data_link_update "$rollback_update_data" \
     || echo "$NZGD_MAP_BASE/update-data could not be changed." >&2
+rollback_auto_update
 echo "Images, data folders, and the session key have been retained."
 rollback_last="done: release $NZGD_MAP_PREVIOUS_RELEASE_ID serves again"
 exit 0

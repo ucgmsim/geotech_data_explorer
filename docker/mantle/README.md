@@ -296,6 +296,8 @@ then write their sums.
 cp docker/mantle/install-public.sh docker/mantle/rollback-public.sh \
    docker/mantle/container-service.sh docker/mantle/update-data.sh \
    docker/mantle/data-lib.sh docker/mantle/config.py \
+   docker/mantle/auto-update.sh docker/mantle/slack_post.py \
+   docker/mantle/nzgd_map-auto-update.service docker/mantle/nzgd_map-auto-update.timer \
    docker/mantle/releases/RELEASE/deployment.env \
    docker/mantle/releases/RELEASE/nzgd_map.service \
    "$HOME/nzgd_map-bundle-RELEASE/"
@@ -304,10 +306,11 @@ cp docker/mantle/install-public.sh docker/mantle/rollback-public.sh \
 ```bash
 cd "$HOME/nzgd_map-bundle-RELEASE" && sha256sum image.tar.gz install-public.sh \
    rollback-public.sh container-service.sh update-data.sh data-lib.sh config.py \
+   auto-update.sh slack_post.py nzgd_map-auto-update.service nzgd_map-auto-update.timer \
    deployment.env nzgd_map.service > SHA256SUMS
 ```
 
-The bundle now holds ten files. The installer refuses a bundle that lacks one.
+The bundle now holds fourteen files. The installer refuses a bundle that lacks one.
 
 **8. Copy the bundle to Mantle** (from the workstation), into a folder that
 only you can read. `mantle` is the name that you give ssh for the server.
@@ -323,7 +326,7 @@ its files.
 scp "$HOME/nzgd_map-bundle-RELEASE"/* mantle:nzgd_map-staging-RELEASE/
 ```
 
-Then, on Mantle, check it. Each of its nine lines ends with `OK`; a line that
+Then, on Mantle, check it. Each of its thirteen lines ends with `OK`; a line that
 ends with `FAILED` or `FAILED open or read` names a file that differs or is
 missing: copy the bundle again.
 

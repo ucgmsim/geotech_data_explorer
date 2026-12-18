@@ -1,0 +1,10 @@
+[Unit]
+Description=Look each hour for a new version of the data bot for the NZGD site
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=10min
+Unit=nzgd_map-auto-update.service
+
+[Install]
+WantedBy=timers.target

@@ -434,17 +434,22 @@ data_previous_up() {  # PREVIOUS_BASE [WAIT]
     fi
 }
 
-# Make the app's update-data command (BASE/update-data) a link to the
-# update-data.sh of release RELEASE_ID; remove it where no RELEASE_ID is given,
-# or that release has none on this base.
-data_link_update() {  # [RELEASE_ID]
-    local script=releases/${1:-}/update-data.sh
-    if [[ -n ${1:-} && -f $data_base/$script ]]; then
-        ln -sfn -- "$script" "$data_base/.update-data.new" \
-            && mv -T -- "$data_base/.update-data.new" "$data_base/update-data"
+# Make the app's command NAME (BASE/NAME) a link to the NAME.sh of release
+# RELEASE_ID; remove it where no RELEASE_ID is given, or that release has none
+# on this base.
+data_link_command() {  # NAME [RELEASE_ID]
+    local script=releases/${2:-}/$1.sh
+    if [[ -n ${2:-} && -f $data_base/$script ]]; then
+        ln -sfn -- "$script" "$data_base/.$1.new" \
+            && mv -T -- "$data_base/.$1.new" "$data_base/$1"
     else
-        rm -f -- "$data_base/update-data"
+        rm -f -- "$data_base/$1"
     fi
+}
+
+# The app's update-data command, as data_link_command makes it.
+data_link_update() {  # [RELEASE_ID]
+    data_link_command update-data "${1:-}"
 }
 
 # Print the version that RELEASE_FOLDER/previous-data names: what data/current

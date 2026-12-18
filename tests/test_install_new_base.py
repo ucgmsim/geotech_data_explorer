@@ -11,6 +11,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import shutil
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -59,9 +60,13 @@ LATER, LATER_BUILD = "2027-02-01_gex-1.1.0", "2027-02-01T00:00:00Z-later05"
 SOURCE_VERSION = "build-" + NEW_BUILD.replace(":", "")
 
 EXECUTABLE = ["container-service.sh", "install-public.sh", "rollback-public.sh"]
-EXECUTABLE += ["update-data.sh"]
+EXECUTABLE += ["update-data.sh", "auto-update.sh"]
 READABLE = ["SHA256SUMS", "config.py", "data-lib.sh", "deployment.env"]
 READABLE += ["image.tar.gz", "nzgd_map.service"]
+# The units of automatic updates, the same in every release.
+SERVICE, TIMER = "nzgd_map-auto-update.service", "nzgd_map-auto-update.timer"
+READABLE += ["slack_post.py", SERVICE, TIMER]
+ADDRESS = "https://hooks.slack.com/services/T0000/B0000/xxxxxxxxxxxxxxxx"
 
 GUARD = "refused: run this with sudo on Mantle"
 USAGE = (
@@ -79,10 +84,22 @@ RETAINED = "Images, data folders, and the session key have been retained."
 ROLLBACK_USAGE = "refused: give no option, or --with-data"
 NO_EARLIER = "refused: there is no earlier data to go back to"
 SCHEMA_2 = "refused: /data/curated.db has schema version 2; this app reads version 3"
+SETTINGS = (
+    "deployment.env does not hold the settings of a release that "
+    "make-release-files.sh writes."
+)
+ON = "Automatic updates are on."
+NOT_VERIFIED = (
+    "systemd-analyze refused the units of automatic updates; they were not installed."
+)
 
 
 def done(release: str, version: str, build: str) -> str:
     return f"done: release {release} serves {version} (build {build})"
+
+
+def off(base: Path) -> str:
+    return f"Automatic updates are off; to switch them on: sudo {base}/auto-update on"
 
 
 def runs_not(previous: str) -> str:
@@ -122,6 +139,8 @@ class Mantle(Machine):
         self.data = self.base / "data"
         self.old = folder / "mantle_data" / "nzgd_map"
         self.unit = folder / "systemd" / "nzgd_map.service"
+        self.service_unit = folder / "systemd" / SERVICE
+        self.timer_unit = folder / "systemd" / TIMER
         self.home = folder / "home" / "nzgd_map"
         self.stage = folder / "staging"
         self.elsewhere = folder / "elsewhere"
@@ -144,6 +163,7 @@ class Mantle(Machine):
         state = {
             "base": str(self.base),
             "unit": str(self.unit),
+            "timer_unit": str(self.timer_unit),
             "mount_points": [str(self.new_data)],
             "images": [UNUSED_IMAGE, OLD_IMAGE],
         }
@@ -184,6 +204,8 @@ class Mantle(Machine):
         """TEXT with the server's fixed paths replaced by those of the test."""
         replaced = {
             "/etc/systemd/system/nzgd_map.service": str(self.unit),
+            f"/etc/systemd/system/{SERVICE}": str(self.service_unit),
+            f"/etc/systemd/system/{TIMER}": str(self.timer_unit),
             "/mnt/new_data": str(self.new_data),
             "/mnt/mantle_data/nzgd_map": str(self.old),
             "/home/nzgd_map": str(self.home),
@@ -236,18 +258,24 @@ class Mantle(Machine):
             for old, new in values.items():
                 text = text.replace(old, new)
             (folder / name).write_text(self.on_server(text, ["/mnt/new_data"]))
+        units = [f"/etc/systemd/system/{SERVICE}", f"/etc/systemd/system/{TIMER}"]
         paths = {
             "install-public.sh": [
                 "/etc/systemd/system/nzgd_map.service",
+                *units,
                 "/mnt/new_data",
                 "/home/nzgd_map",
                 "/usr/bin/docker",
             ],
-            "rollback-public.sh": ["/etc/systemd/system/nzgd_map.service"],
+            "rollback-public.sh": ["/etc/systemd/system/nzgd_map.service", *units],
             "update-data.sh": ["/etc/systemd/system/nzgd_map.service"],
+            "auto-update.sh": [f"/etc/systemd/system/{TIMER}"],
             "data-lib.sh": [],
             "container-service.sh": [],
             "config.py": [],
+            "slack_post.py": [],
+            SERVICE: ["/mnt/new_data"],
+            TIMER: [],
         }
         for name, must in paths.items():
             text = self.on_server((MANTLE / name).read_text(), must)
@@ -278,6 +306,11 @@ class Mantle(Machine):
         release = SECOND if runs == "second" else FIRST
         (self.base / "update-data").symlink_to(f"releases/{release}/update-data.sh")
         shutil.copy(self.base / "releases" / release / "nzgd_map.service", self.unit)
+        # Automatic updates, as the installer left them: the timer is off.
+        (self.base / "auto-update-state").mkdir()
+        (self.base / "auto-update").symlink_to(f"releases/{release}/auto-update.sh")
+        for path in [self.service_unit, self.timer_unit]:
+            shutil.copy(self.base / "releases" / release / path.name, path)
 
     def make_installed(
         self, release: str, image: str, previous: str, previous_image: str
@@ -433,6 +466,8 @@ def test_the_move_from_beginning_to_end(moved: Moved):
         "runtime": ("0o750", ""),
         "runtime/container.env": ("0o640", ""),
         "update-data": (found["update-data"][0], f"releases/{FIRST}/update-data.sh"),
+        "auto-update": (found["auto-update"][0], f"releases/{FIRST}/auto-update.sh"),
+        "auto-update-state": ("0o755", ""),
     }
     expected.update({f"data/{SOURCE_VERSION}/{name}": ("0o644", "") for name in FILES})
     expected.update({f"{release}/{name}": ("0o755", "") for name in EXECUTABLE})
@@ -1383,3 +1418,285 @@ def test_a_rollback_whose_release_does_not_come_up_says_so(tmp_path: Path):
     assert (
         os.readlink(mantle.base / "update-data") == f"releases/{SECOND}/update-data.sh"
     )
+
+
+# ========================================================= automatic updates
+
+
+def timer_calls(run: Run) -> list[list[str]]:
+    """What systemctl was asked of the timer of automatic updates."""
+    return [call for call in run.calls("systemctl") if call[-1:] == [TIMER]]
+
+
+def last_poll(run: Run) -> int:
+    """The index of the last question whether the site, or its container, is up."""
+    return max(
+        index
+        for index, call in enumerate(run.state["calls"])
+        if call[0] == "curl"
+        or (call[0] == "sudo" and call[6:8] == ["container", "inspect"])
+    )
+
+
+def command_of(mantle: Mantle) -> str:
+    """What the app's auto-update command names."""
+    return os.readlink(mantle.base / "auto-update")
+
+
+def auto_units(mantle: Mantle) -> dict[str, tuple[bytes, int]]:
+    """The units of automatic updates that are installed, with their times."""
+    return {
+        path.name: (path.read_bytes(), path.stat().st_mtime_ns)
+        for path in [mantle.service_unit, mantle.timer_unit]
+    }
+
+
+def test_the_move_puts_the_units_the_state_folder_and_the_link_in_place(
+    moved: Moved,
+):
+    mantle, run = moved.mantle, moved.run
+    release = mantle.base / "releases" / FIRST
+    for path in [mantle.service_unit, mantle.timer_unit]:
+        assert path.read_bytes() == (release / path.name).read_bytes()
+        assert path.stat().st_mode & 0o777 == 0o644
+        assert mantle.owner(path) == "root:root"
+    state = mantle.base / "auto-update-state"
+    assert state.stat().st_mode & 0o777 == 0o755
+    assert mantle.owner(state) == "root:root"
+    assert list(state.iterdir()) == []
+    link = mantle.base / "auto-update"
+    assert os.readlink(link) == f"releases/{FIRST}/auto-update.sh"
+    # The timer is left off: only a person switches it on.
+    assert not run.state["timer_enabled"]
+    assert timer_calls(run) == [["is-enabled", "--quiet", TIMER]]
+    assert run.lines.count(off(mantle.base)) == 1
+    assert run.lines.index(off(mantle.base)) < run.lines.index(UNUSED)
+
+    # All of it once the new release serves: the folder, the link, then the
+    # check of both units in one call, and their installation.
+    made = position(run, installs(state), last_poll(run))
+    linked = position(
+        run,
+        lambda call: call[0] == "ln" and call[-1].endswith(".auto-update.new"),
+        made,
+    )
+    verify = ["systemd-analyze", "verify", str(release / SERVICE), str(release / TIMER)]
+    checked = position(run, lambda call: call == verify, linked)
+    service = position(run, installs(mantle.service_unit), checked)
+    timer = position(run, installs(mantle.timer_unit), checked)
+    reload = position(run, systemctl("daemon-reload"), max(service, timer))
+    position(run, lambda call: call[1:3] == ["is-enabled", "--quiet"], reload)
+    assert run.calls("systemctl").count(["daemon-reload"]) == 2
+
+
+@pytest.mark.parametrize("units", ["the same", "older"])
+def test_an_install_leaves_a_timer_that_is_on_on(tmp_path: Path, units: str):
+    mantle = make(tmp_path, "first")
+    if units == "older":
+        mantle.timer_unit.write_text(mantle.timer_unit.read_text() + "# older\n")
+    run = mantle.install("--update", timer_enabled=True)
+    assert run.returncode == 0, run.output
+    assert run.last == done(SECOND, OLD, OLD_BUILD)
+    assert run.state["timer_enabled"]
+    assert timer_calls(run) == [["is-enabled", "--quiet", TIMER]]
+    assert run.lines.count(ON) == 1 and off(mantle.base) not in run.lines
+    release = mantle.base / "releases" / SECOND
+    assert command_of(mantle) == f"releases/{SECOND}/auto-update.sh"
+    for path in [mantle.service_unit, mantle.timer_unit]:
+        assert path.read_bytes() == (release / path.name).read_bytes()
+    # A unit that is there already, and the same, is left alone.
+    targets = [str(mantle.service_unit), str(mantle.timer_unit)]
+    installed = [call[-1] for call in run.calls("install") if call[-1] in targets]
+    reloads = run.calls("systemctl").count(["daemon-reload"])
+    if units == "the same":
+        assert installed == [] and reloads == 1
+    else:
+        assert installed == [str(mantle.timer_unit)] and reloads == 2
+
+
+@pytest.mark.parametrize("fault", ["refused", "not written"])
+def test_units_that_cannot_be_installed_do_not_fail_the_install(
+    tmp_path: Path, fault: str
+):
+    mantle = make(tmp_path, "old")
+    options = {}
+    if fault == "refused":
+        options["refused_units"] = [TIMER]
+        line = NOT_VERIFIED
+    else:
+        # A folder in the place of the timer's unit, with a folder of the same
+        # name in it: install can write neither.
+        (mantle.timer_unit / TIMER).mkdir(parents=True)
+        line = f"{mantle.timer_unit} could not be installed."
+    run = mantle.install("--update", "--data", str(mantle.source), **options)
+    assert run.returncode == 0, run.output
+    assert run.last == done(FIRST, SOURCE_VERSION, NEW_BUILD)
+    assert run.lines.count(line) == 1
+    # The line of the failure stands in the place of the one that says on or off.
+    assert not [line for line in run.lines if line.startswith("Automatic updates")]
+    assert not timer_calls(run)
+    assert command_of(mantle) == f"releases/{FIRST}/auto-update.sh"
+    assert (mantle.base / "auto-update-state").is_dir()
+    reloads = run.calls("systemctl").count(["daemon-reload"])
+    if fault == "refused":
+        assert not mantle.service_unit.exists() and reloads == 1
+    else:
+        release = mantle.base / "releases" / FIRST
+        assert mantle.service_unit.read_bytes() == (release / SERVICE).read_bytes()
+        assert reloads == 2
+
+
+def test_an_install_that_fails_leaves_automatic_updates_as_they_were(tmp_path: Path):
+    mantle = make(tmp_path, "first")
+    mantle.timer_unit.write_text(mantle.timer_unit.read_text() + "# older\n")
+    before = auto_units(mantle), tree(mantle.base / "auto-update-state")
+    run = mantle.install(
+        "--update",
+        "--data",
+        str(mantle.source),
+        start_faults=["fail"],
+        timer_enabled=True,
+    )
+    assert run.last == back(SECOND, FIRST)
+    assert command_of(mantle) == f"releases/{FIRST}/auto-update.sh"
+    assert (auto_units(mantle), tree(mantle.base / "auto-update-state")) == before
+    assert run.state["timer_enabled"] and not timer_calls(run)
+    assert [call[1:] for call in run.calls("systemd-analyze")] == [
+        [str(mantle.base / "releases" / SECOND / "nzgd_map.service")]
+    ]
+
+
+@pytest.mark.parametrize(
+    "name, value",
+    [
+        ("NZGD_MAP_BOT_FOLDER", "geotech_bot"),
+        ("NZGD_MAP_BOT_GEX", "/mnt/new_data/geotech_bot/g*x"),
+        ("NZGD_MAP_BOT_TOML", "/mnt/new_data/geotech_bot/caf\u00e9.toml"),
+        ("NZGD_MAP_BOT_GROUP", "Geotech"),
+        ("NZGD_MAP_BOT_GROUP", ""),
+        ("NZGD_MAP_BOT_GROUP", None),
+    ],
+)
+def test_settings_of_the_bot_of_a_wrong_form_are_refused_before_anything(
+    tmp_path: Path, name: str, value: str | None
+):
+    mantle = make(tmp_path, "first")
+    env = mantle.stage / "deployment.env"
+    line = "" if value is None else f"{name}={value}\n"
+    text, count = re.subn(rf"^{name}=.*\n", line, env.read_text(), flags=re.MULTILINE)
+    assert count == 1
+    env.write_text(text)
+    mantle.write_sums()
+    before = tree(mantle.base), tree(mantle.unit.parent)
+    run = mantle.install("--update", "--data", str(mantle.source))
+    assert run.lines[-2:] == [SETTINGS, STEP_FAILED]
+    assert_untouched(mantle, run, mantle.unit_of(FIRST), FIRST_IMAGE)
+    assert (tree(mantle.base), tree(mantle.unit.parent)) == before
+    assert not run.calls("sudo")
+
+
+@pytest.mark.parametrize("name", ["auto-update.sh", "slack_post.py", SERVICE, TIMER])
+def test_a_bundle_without_a_file_of_automatic_updates_is_refused(
+    tmp_path: Path, name: str
+):
+    mantle = make(tmp_path, "first")
+    (mantle.stage / name).unlink()
+    mantle.write_sums()
+    before = tree(mantle.base)
+    run = mantle.install("--update")
+    assert run.lines[-2:] == [f"SHA256SUMS has no line for {name}.", STEP_FAILED]
+    assert_untouched(mantle, run, mantle.unit_of(FIRST), FIRST_IMAGE)
+    assert tree(mantle.base) == before
+
+
+def test_a_rollback_to_a_release_with_automatic_updates_links_its_command(
+    tmp_path: Path,
+):
+    mantle = make(tmp_path, "second")
+    mantle.record("ln")
+    units = auto_units(mantle)
+    run = mantle.rollback(SECOND, timer_enabled=True)
+    assert run.returncode == 0, run.output
+    assert run.lines[-2:] == [RETAINED, f"done: release {FIRST} serves again"]
+    assert command_of(mantle) == f"releases/{FIRST}/auto-update.sh"
+    linked = position(
+        run, lambda call: call[0] == "ln" and call[-1].endswith(".auto-update.new")
+    )
+    assert linked > last_poll(run)
+    # The units are the same in every release: they stay, and the timer on.
+    assert auto_units(mantle) == units
+    assert run.state["timer_enabled"] and not timer_calls(run)
+    assert run.calls("systemctl").count(["daemon-reload"]) == 1
+
+
+@pytest.mark.parametrize("runs", ["second", "first"])
+def test_a_rollback_to_a_release_without_automatic_updates_switches_them_off(
+    tmp_path: Path, runs: str
+):
+    mantle = make(tmp_path, runs)
+    release, previous = (SECOND, FIRST) if runs == "second" else (FIRST, OLD_RELEASE)
+    if runs == "second":
+        # Release FIRST was made before automatic updates.
+        (mantle.base / "releases" / FIRST / "auto-update.sh").unlink()
+    secret = mantle.base / "secret"
+    secret.mkdir(mode=0o700)
+    (secret / "slack_webhook").write_text(ADDRESS + "\n")
+    state = mantle.base / "auto-update-state"
+    (state / "seen").write_text(NEW + "\n")
+    kept = tree(secret), tree(state)
+    mantle.record("rm")
+    run = mantle.rollback(release, timer_enabled=True)
+    assert run.returncode == 0, run.output
+    assert run.lines[-2:] == [RETAINED, f"done: release {previous} serves again"]
+    assert not run.state["timer_enabled"]
+    link = mantle.base / "auto-update"
+    for path in [mantle.service_unit, mantle.timer_unit, link]:
+        assert not path.exists() and not path.is_symlink(), path
+    assert (tree(secret), tree(state)) == kept
+    # Once the previous release serves: the timer off first, then the units,
+    # the reload, and the link last.
+    switched = position(
+        run, lambda call: call == ["systemctl", "disable", "--now", TIMER]
+    )
+    assert switched > last_poll(run)
+    removed = [
+        position(run, lambda call, path=path: call[:1] + call[-1:] == ["rm", path])
+        for path in [str(mantle.timer_unit), str(mantle.service_unit)]
+    ]
+    assert min(removed) > switched
+    reload = position(run, systemctl("daemon-reload"), max(removed))
+    position(run, lambda call: call[:1] + call[-1:] == ["rm", str(link)], reload)
+    assert timer_calls(run) == [["disable", "--now", TIMER]]
+
+
+def test_a_rollback_that_finds_the_previous_release_up_switches_the_timer_off(
+    tmp_path: Path,
+):
+    mantle = make(tmp_path, "second")
+    (mantle.base / "releases" / FIRST / "auto-update.sh").unlink()
+    run = mantle.rollback(SECOND, start_faults=["fail"], timer_enabled=True)
+    assert (
+        run.last == f"failed: release {FIRST} did not come up: look at nzgd_map.service"
+    )
+    # Nothing of automatic updates is touched before release FIRST serves.
+    assert run.state["timer_enabled"] and mantle.timer_unit.exists()
+    assert command_of(mantle) == f"releases/{SECOND}/auto-update.sh"
+    # Release FIRST comes up by itself; the rollback, given again, finds it up.
+    mantle.execute([str(mantle.bin / "systemctl"), "start", "nzgd_map.service"])
+    run = mantle.rollback(SECOND)
+    assert run.lines[-2:] == [
+        f"Release {FIRST} serves already; nothing was changed.",
+        f"done: release {FIRST} serves again",
+    ]
+    assert not run.state["timer_enabled"]
+    for path in [mantle.service_unit, mantle.timer_unit, mantle.base / "auto-update"]:
+        assert not path.exists() and not path.is_symlink(), path
+    # Given once more, there is nothing left to switch off.
+    calls = len(mantle.state()["calls"])
+    run = mantle.rollback(SECOND)
+    assert run.last == f"done: release {FIRST} serves again"
+    for call in run.state["calls"][calls:]:
+        assert call[:1] != ["systemctl"] or call[1:] in [
+            ["show", "nzgd_map.service", "-p", "DropInPaths", "--value"],
+            ["is-active", "--quiet", "nzgd_map.service"],
+        ]

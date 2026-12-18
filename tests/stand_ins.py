@@ -28,6 +28,11 @@ which a stand-in reads faster than JSON):
   variable but ``PATH``, ``NZGD_UPDATE_TEST_STATE`` and ``NZGD_TEST_RAN_AS``;
 - ``systemctl`` knows the timer ``nzgd_map-auto-update.timer`` (``timer_installed``,
   ``timer_enabled``): ``is-enabled --quiet``, ``enable --now``, ``disable --now``;
+  where the state names its file (``timer_unit``), it is installed where that
+  file is there;
+- ``systemd-analyze verify`` takes one unit file or more: it refuses a unit
+  whose command cannot be run, or whose name the state's ``refused_units``
+  lists;
 - the bot's ``gex``, put at the path that a test names, answers
   ``bot status TOML --json`` with the state's ``bot_status``, and notes the
   group and the folder it ran with, and the descriptors it was given.
@@ -567,7 +572,10 @@ def docker(state, args):
 
 def timer(state, args):
     # The timer of automatic updates: installed, and enabled or not.
-    if not state["timer_installed"]:
+    installed = state["timer_installed"]
+    if state["timer_unit"]:
+        installed = os.path.exists(state["timer_unit"])
+    if not installed:
         print("Failed to get unit file state for nzgd_map-auto-update.timer: "
               "No such file or directory", file=sys.stderr)
         sys.exit(1)
@@ -632,13 +640,17 @@ elif command == "sudo" and args[:5] == through_sudo:
     docker(state, args[5:])
 elif command == "systemctl":
     systemctl(state, args)
-elif command == "systemd-analyze" and args[:1] == ["verify"] and len(args) == 2:
+elif command == "systemd-analyze" and args[:1] == ["verify"] and len(args) >= 2:
     import re
 
-    for path in re.findall(r"^Exec\\w+=-?(\\S+)", read(args[1]), re.M):
-        if not os.access(path, os.X_OK):
-            print(f"{path} is not executable.", file=sys.stderr)
+    for unit in args[1:]:
+        if os.path.basename(unit) in state["refused_units"]:
+            print(f"{os.path.basename(unit)}: the stand-in refuses it.", file=sys.stderr)
             sys.exit(1)
+        for path in re.findall(r"^Exec\\w+=-?(\\S+)", read(unit), re.M):
+            if not os.access(path, os.X_OK):
+                print(f"{path} is not executable.", file=sys.stderr)
+                sys.exit(1)
 elif command == "mountpoint" and args[:1] == ["-q"] and len(args) == 2:
     sys.exit(0 if args[1] in state["mount_points"] else 32)
 elif command == "ss" and args == ["-H", "-ltn", "sport = :7777"]:
@@ -816,6 +828,8 @@ class Machine:
                     "enabled": True,
                     "timer_installed": False,
                     "timer_enabled": False,
+                    "timer_unit": "",
+                    "refused_units": [],
                     "reset_env": [],
                     "gex_leaked": [],
                     "drop_ins": "",

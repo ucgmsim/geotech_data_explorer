@@ -1,0 +1,13 @@
+[Unit]
+Description=Put a new version of the data bot on the NZGD site, if there is one
+RequiresMountsFor=/mnt/new_data
+After=nzgd_map.service
+
+[Service]
+Type=oneshot
+ExecStart=/mnt/new_data/web_apps/nzgd_map/auto-update run
+TimeoutStartSec=2h
+# A stop sends TERM to the run and to its update-data alike. update-data then
+# puts the site back on the data it served before, which takes some minutes of
+# its own waits: only after that may systemd kill what is left.
+TimeoutStopSec=15min

@@ -127,6 +127,66 @@ def test_systemd_accepts_the_unit(mantle: Path, tmp_path: Path):
     assert result.stdout + result.stderr == ""
 
 
+def settings_of(path: Path) -> list[str]:
+    """The lines of a unit file, without its comments and empty lines."""
+    lines = [line.strip() for line in path.read_text().splitlines()]
+    return [line for line in lines if line and not line.startswith("#")]
+
+
+def test_the_units_of_automatic_updates_are_the_same_in_every_release():
+    assert settings_of(MANTLE / "nzgd_map-auto-update.service") == [
+        "[Unit]",
+        "Description=Put a new version of the data bot on the NZGD site, if there is one",
+        "RequiresMountsFor=/mnt/new_data",
+        "After=nzgd_map.service",
+        "[Service]",
+        "Type=oneshot",
+        f"ExecStart={BASE}/auto-update run",
+        "TimeoutStartSec=2h",
+        "TimeoutStopSec=15min",
+    ]
+    assert settings_of(MANTLE / "nzgd_map-auto-update.timer") == [
+        "[Unit]",
+        "Description=Look each hour for a new version of the data bot for the NZGD site",
+        "[Timer]",
+        "OnCalendar=hourly",
+        "RandomizedDelaySec=10min",
+        "Unit=nzgd_map-auto-update.service",
+        "[Install]",
+        "WantedBy=timers.target",
+    ]
+    for name in ["nzgd_map-auto-update.service", "nzgd_map-auto-update.timer"]:
+        assert not re.search(r"@[A-Z_]+@", (MANTLE / name).read_text()), name
+
+
+@pytest.mark.skipif(
+    shutil.which("systemd-analyze") is None, reason="systemd-analyze is not here"
+)
+def test_systemd_accepts_the_units_of_automatic_updates(tmp_path: Path):
+    # The link that the service runs is not at the server's path on this
+    # computer: the copy of the service points at a real executable instead.
+    base = tmp_path / "base"
+    base.mkdir()
+    (base / "auto-update").write_text("#!/bin/sh\n")
+    (base / "auto-update").chmod(0o755)
+    folder = tmp_path / "release"
+    folder.mkdir()
+    paths = []
+    for name in ["nzgd_map-auto-update.service", "nzgd_map-auto-update.timer"]:
+        text = (MANTLE / name).read_text().replace(BASE, str(base))
+        (folder / name).write_text(text)
+        paths.append(str(folder / name))
+    result = subprocess.run(
+        ["systemd-analyze", "verify", *paths],
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    assert result.returncode == 0
+    assert result.stdout + result.stderr == ""
+
+
 @pytest.mark.parametrize(
     "arguments",
     [

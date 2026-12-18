@@ -17,7 +17,9 @@
 # Everything is checked while the release that runs keeps serving. Only then
 # is the service stopped and the new release started. If the new release does
 # not come up, the unit and the data's links are put back as they were, and
-# the previous release is started again.
+# the previous release is started again. Once the new release serves, the
+# app's auto-update command is made its own, and the units of automatic
+# updates are installed where they differ; the timer is left on or off.
 #
 # Its last line says what happened: "done:", "refused:" (the site was not
 # touched) or "failed:" (the site was touched, and put back where it could
@@ -28,10 +30,13 @@ umask 022
 
 install_stage=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
 install_unit=/etc/systemd/system/nzgd_map.service
-install_executable=(container-service.sh install-public.sh rollback-public.sh update-data.sh)
+# The units of automatic updates, the same in every release.
+install_auto_service=/etc/systemd/system/nzgd_map-auto-update.service
+install_auto_timer=/etc/systemd/system/nzgd_map-auto-update.timer
+install_executable=(auto-update.sh container-service.sh install-public.sh rollback-public.sh update-data.sh)
 # The image's archive is kept too: the image store is on another disk, and the
 # archive is the way to make the image again.
-install_readable=(config.py data-lib.sh deployment.env image.tar.gz nzgd_map.service SHA256SUMS)
+install_readable=(config.py data-lib.sh deployment.env image.tar.gz nzgd_map-auto-update.service nzgd_map-auto-update.timer nzgd_map.service slack_post.py SHA256SUMS)
 install_last=""          # the line the script ends with
 install_phase=checking   # checking: the service is not touched; touched; done
 install_interrupt=0      # 1 after Ctrl-C, a kill or a lost connection
@@ -175,6 +180,47 @@ install_put_back() {
     fi
 }
 
+# Step 8: the app's auto-update command, its state folder, and the units that
+# run it each hour. The site serves already, and nothing is put back any more:
+# a step that fails says so in one line, and the install is done all the same.
+# The units are checked once the link that the service runs is there, and
+# installed only where they differ from those installed. The timer is neither
+# switched on nor off: that is a person's choice (auto-update on, or off).
+install_auto_update() {
+    local target installed=0 whole=1
+    install -d -o root -g root -m 755 -- "$NZGD_MAP_BASE/auto-update-state" \
+        || echo "$NZGD_MAP_BASE/auto-update-state could not be made." >&2
+    data_link_command auto-update "$NZGD_MAP_RELEASE_ID" \
+        || echo "$NZGD_MAP_BASE/auto-update could not be made a link to this release's auto-update.sh." >&2
+    if ! systemd-analyze verify "$install_release/nzgd_map-auto-update.service" \
+        "$install_release/nzgd_map-auto-update.timer"; then
+        echo "systemd-analyze refused the units of automatic updates; they were not installed." >&2
+        return 0
+    fi
+    for target in "$install_auto_service" "$install_auto_timer"; do
+        if cmp -s -- "$install_release/${target##*/}" "$target"; then
+            continue
+        fi
+        if install -o root -g root -m 644 -- "$install_release/${target##*/}" "$target"; then
+            installed=1
+        else
+            echo "$target could not be installed." >&2
+            whole=0
+        fi
+    done
+    if (( installed )) && ! systemctl daemon-reload; then
+        echo "systemctl daemon-reload failed after the units of automatic updates were installed." >&2
+        whole=0
+    fi
+    # Where the units are not in place, the line above says so instead.
+    (( whole )) || return 0
+    if systemctl is-enabled --quiet nzgd_map-auto-update.timer 2>/dev/null; then
+        echo "Automatic updates are on."
+    else
+        echo "Automatic updates are off; to switch them on: sudo $NZGD_MAP_BASE/auto-update on"
+    fi
+}
+
 # Runs whenever the script ends, however it ends.
 install_end() {
     local status=$?
@@ -255,7 +301,11 @@ source "$install_stage/deployment.env"
     && $NZGD_MAP_IMAGE_ID != "$NZGD_MAP_PREVIOUS_IMAGE_ID" \
     && ${NZGD_MAP_BASE:-} =~ ^/[A-Za-z0-9._/+-]+$ \
     && ${NZGD_MAP_PREVIOUS_BASE:-} =~ ^/[A-Za-z0-9._/+-]+$ \
-    && ${NZGD_MAP_STATIONS_NAME:-} =~ ^[A-Za-z0-9._+-]+$ ]] \
+    && ${NZGD_MAP_STATIONS_NAME:-} =~ ^[A-Za-z0-9._+-]+$ \
+    && ${NZGD_MAP_BOT_FOLDER:-} =~ ^/[A-Za-z0-9._/+-]+$ \
+    && ${NZGD_MAP_BOT_GEX:-} =~ ^/[A-Za-z0-9._/+-]+$ \
+    && ${NZGD_MAP_BOT_TOML:-} =~ ^/[A-Za-z0-9._/+-]+$ \
+    && ${NZGD_MAP_BOT_GROUP:-} =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] \
     || fail_because "deployment.env does not hold the settings of a release that make-release-files.sh writes."
 # A wrong deployment.env must not write to the old drive, or anywhere else.
 [[ $NZGD_MAP_BASE == /mnt/new_data/web_apps/nzgd_map ]] \
@@ -522,6 +572,7 @@ install_last="done: release $NZGD_MAP_RELEASE_ID serves $install_version (build 
 # The app's update-data command is now this release's.
 data_link_update "$NZGD_MAP_RELEASE_ID" \
     || echo "$NZGD_MAP_BASE/update-data could not be made a link to this release's update-data.sh." >&2
+install_auto_update
 
 install_unused=()
 for install_image in $("${data_docker[@]}" image ls --no-trunc --format '{{.ID}}'); do
