@@ -18,6 +18,11 @@ which a stand-in reads faster than JSON):
 - ``setpriv`` runs its command as the test's user, but a path that the state
   calls ``unreadable`` cannot be read: as if the group had no right to read it;
 - ``date`` tells the time that the state calls ``now`` (seconds);
+- ``setpriv`` does not run ``python3 -I .../slack_post.py``: it reads the
+  address and the text from standard input, notes the pair as ``posted`` where
+  the state's ``slack`` is ``ok`` (as Slack taking it), checks that the group
+  was ``nogroup``, and answers ``down`` with status 1 and the line that the
+  real script writes;
 - the bot's ``gex``, put at the path that a test names, answers
   ``bot status TOML --json`` with the state's ``bot_status``, and notes the
   group and the folder it ran with, and the descriptors it was given.
@@ -430,6 +435,10 @@ def setpriv(state, args):
         unexpected()
     group, command = args[3], args[6:]
     change(lambda state: state["groups_asked"].append(group))
+    if len(command) == 3 and command[:2] == ["python3", "-I"] \
+            and os.path.basename(command[2]) == "slack_post.py":
+        post(state, group)
+        return
     unreadable = {os.path.realpath(path) for path in state["unreadable"]}
     for given in command[1:]:
         if os.path.realpath(given) in unreadable:
@@ -437,6 +446,17 @@ def setpriv(state, args):
             sys.exit(1)
     # A stand-in that the command starts can tell that it runs with GROUP's rights.
     os.execvpe(command[0], command, {**os.environ, "NZGD_TEST_RAN_AS": group})
+
+
+def post(state, group):
+    # The posting of one message, which is not run: Slack is not reached.
+    if group != "nogroup":
+        unexpected()
+    address, _, text = sys.stdin.read().partition("\\n")
+    if state["slack"] == "down":
+        print("Slack did not take the message (HTTP status 503).", file=sys.stderr)
+        sys.exit(1)
+    change(lambda state: state["posted"].append((address, text.removesuffix("\\n"))))
 
 
 def bot_status(state):
@@ -755,6 +775,8 @@ class Machine:
                     "now": 1800000000,
                     "bot_status": "fail",
                     "gex_ran": [],
+                    "posted": [],
+                    "slack": "ok",
                     "unit": "",
                     "loaded_unit": None,
                     "base": "",
@@ -819,12 +841,14 @@ class Machine:
         *,
         cwd: Path | None = None,
         extra: dict[str, str] | None = None,
+        input: str | None = None,
         **options: object,
     ) -> Run:
         """Run a script to its end; its output is standard output and error."""
         self.set(**options)
         done = subprocess.run(
             command,
+            input=input,
             env=self.environment(extra),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,

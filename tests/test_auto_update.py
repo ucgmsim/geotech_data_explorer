@@ -53,6 +53,14 @@ LINK = (
     "<https://github.com/ucgmsim/geotech_data_explorer/blob/main/docker/mantle/"
     "README.md#9-automatic-updates|What to do>"
 )
+ADDRESS = "https://hooks.slack.com/services/T0000/B0000/xxxxxxxxxxxxxxxx"
+SET = "done: the Slack address is set; its value is not printed"
+NOT_AN_ADDRESS = (
+    "refused: that is not the address of a Slack incoming webhook; nothing was changed"
+)
+WAITS = "A message waits for Slack: "
+DOWN = "Slack did not take the message (HTTP status 503)."
+DAY = 86400
 UNTIL = "Automatic updates are stopped until a person has looked."
 MESSAGES = {
     "done": "Website: now shows the data of {new} (before: {old}).",
@@ -75,13 +83,18 @@ MESSAGES = {
         "Website: the bot names a version that cannot be used. Nothing was changed. "
         f"{UNTIL} {LINK}"
     ),
+    "reminder": f"Website: automatic updates are still stopped, since {{new}}. {LINK}",
+    "no_work": (
+        "Website: the updater could not do its work for 24 hours in a row "
+        f"({{new}}). It keeps trying. {LINK}"
+    ),
 }
 
 
 class Site(UpdateDataSite):
     """The site of update-data's tests, with auto-update, and the bot's folder."""
 
-    scripts = (*UpdateDataSite.scripts, "auto-update.sh")
+    scripts = (*UpdateDataSite.scripts, "auto-update.sh", "slack_post.py")
 
     def __init__(self, tmp_path: Path) -> None:
         self.bot = tmp_path.resolve() / "bot"
@@ -152,6 +165,24 @@ class Site(UpdateDataSite):
         path = self.state_folder / name
         return path.read_text() if path.exists() else None
 
+    def set_address(self, mode: int = 0o600, owner: str = "root:root") -> Path:
+        """Put the made-up Slack address where the installer does, as root's."""
+        folder = self.base / "secret"
+        folder.mkdir(exist_ok=True)
+        path = folder / "slack_webhook"
+        path.write_text(ADDRESS + "\n")
+        path.chmod(mode)
+        found = path.stat()
+        owners = self.state()["owners"]
+        self.set(owners={**owners, f"{found.st_dev}:{found.st_ino}": owner})
+        return path
+
+    def slack_calls(self, run: Run) -> list[list[str]]:
+        """The calls of the posting that setpriv was given."""
+        return [
+            call for call in run.calls("setpriv") if call[-1].endswith("slack_post.py")
+        ]
+
     def untold(self) -> list[str]:
         return (self.file("untold") or "").splitlines()
 
@@ -179,7 +210,13 @@ def message(kind: str, new: str = NEW, old: str = OLD) -> str:
     return MESSAGES[kind].format(new=new, old=old)
 
 
-def note(site: Site, kind: str, version: str = NEW, before: str = OLD) -> str:
+def note(
+    site: Site,
+    kind: str,
+    version: str = NEW,
+    before: str = OLD,
+    reminded: int = NOW,
+) -> str:
     """The note STOPPED, line by line."""
     lines = [
         f"at={NOW_UTC}",
@@ -188,6 +225,7 @@ def note(site: Site, kind: str, version: str = NEW, before: str = OLD) -> str:
         f"before={before}",
         "detail=journalctl -u nzgd_map-auto-update.service",
         f"go_on=sudo {site.base}/auto-update resume",
+        f"reminded={reminded}",
     ]
     return "".join(line + "\n" for line in lines)
 
@@ -216,6 +254,11 @@ def assert_nothing_this_hour(
     assert site.file("untold") is None
     assert site.file("seen") is None
     assert site.links() == {"current": OLD, "previous": EARLIER}
+
+
+def as_nobody() -> list[str]:
+    """What setpriv is given to run the posting with no rights."""
+    return ["--reuid", "nobody", "--regid", "nogroup", "--clear-groups", "--"]
 
 
 @contextmanager
@@ -658,3 +701,257 @@ def test_a_release_without_the_settings_is_refused(site: Site, settings: str):
     assert run.returncode == 1
     assert not site.state_folder.exists()
     assert site.state()["gex_ran"] == []
+
+
+# ------------------------------------------------- what was left to be done
+
+
+def test_steps_0_and_2_leave_the_count_of_hours_as_it_is(site: Site):
+    counted = "count=3\nsince=2027-01-15T05:00:00Z\nreason=x\n"
+    site.write("could-not-work", counted)
+    with held(site.state_folder / ".lock"):
+        run = site.run("run")
+    assert run.last == "done: another run works"
+    assert site.file("could-not-work") == counted
+    site.write("STOPPED", note(site, "refused"))
+    run = site.run("run")
+    assert run.last == f"done: stopped since {NOW_UTC}; nothing was done"
+    assert site.file("could-not-work") == counted
+
+
+def test_a_stop_after_step_3_ends_the_count_of_hours(site: Site):
+    site.write("could-not-work", "count=3\nsince=2027-01-15T05:00:00Z\nreason=x\n")
+    site.make_upload(curated_schema_version=2)
+    run = site.run("run", check="real")
+    assert_stopped(site, run, "refused")
+    assert site.file("could-not-work") is None
+
+
+def test_a_refusal_while_the_site_does_not_come_back_is_down(site: Site):
+    site.make_upload(curated_schema_version=2)
+    process = site.start("run", block={"bash": [2]}, check="real")
+    site.wait_until_blocked("bash", process, number=2)
+    site.set(health="unhealthy")  # update-data refuses; the site is down
+    site.release_block("bash", number=2)
+    run = site.finish(process)
+    assert any(line.startswith("refused:") for line in run.lines), run.output
+    assert_stopped(site, run, "down")
+
+
+def test_the_data_before_is_that_which_the_site_serves_after_the_try(site: Site):
+    # A person's own update ended after step 3 and before update-data held the
+    # data's lock: it took the site's data then, and so does the note.
+    site.make_upload(curated_schema_version=2)
+    process = site.start("run", block={"bash": [2]}, check="real")
+    site.wait_until_blocked("bash", process, number=2)
+    site.serve(LATER, LATER_BUILD)
+    site.release_block("bash", number=2)
+    run = site.finish(process)
+    assert run.returncode == 1, run.output
+    assert site.file("STOPPED") == note(site, "refused", before=LATER)
+    assert site.untold() == [message("refused", old=LATER)]
+
+
+# ------------------------------------------------------- the posting
+
+
+def test_a_message_is_posted_with_the_address_on_standard_input(site: Site):
+    site.set_address()
+    run = site.run("run")
+    assert run.last == DONE
+    assert run.returncode == 0
+    assert run.state["posted"] == [(ADDRESS, message("done"))]
+    assert site.file("untold") is None
+    # The posting is run with no rights, and the address is on no command line.
+    assert site.slack_calls(run) == [
+        [*as_nobody(), "python3", "-I", str(site.release / "slack_post.py")]
+    ]
+    for call in run.state["calls"]:
+        assert "hooks.slack.com" not in " ".join(call), call
+    assert "hooks.slack.com" not in run.output
+    assert ADDRESS not in run.output
+    assert WAITS not in run.output
+
+
+def test_a_message_slack_did_not_take_is_posted_later(site: Site):
+    site.set_address()
+    site.make_upload(curated_schema_version=2)
+    run = site.run("run", check="real", slack="down")
+    assert_stopped(site, run, "refused")  # the run is what it is without Slack
+    assert f"{WAITS}{DOWN}" in run.lines
+    assert run.state["posted"] == []
+    assert run.output.splitlines()[-1] == run.last
+    run = site.run("run", now=NOW + 3600, slack="ok")
+    assert run.returncode == 0, run.output
+    assert run.last == f"done: stopped since {NOW_UTC}; nothing was done"
+    assert run.state["posted"] == [(ADDRESS, message("refused"))]
+    assert site.file("untold") is None
+    assert len(site.updates()) == 1
+
+
+def test_messages_keep_their_order_and_at_most_twenty_wait(site: Site):
+    waiting = [f"Website: message {number}." for number in range(25)]
+    site.write("untold", "".join(line + "\n" for line in waiting))
+    run = site.run("run")  # no address: all wait, and the done message too
+    assert run.last == DONE
+    assert site.untold() == [*waiting, message("done")][-20:]
+    assert f"{WAITS}no address is set" in run.lines
+    kept = site.untold()
+    # Slack down: the first that it does not take ends the posting, at each of
+    # the two postings of a run (the start and the end).
+    site.set_address()
+    run = site.run("run", slack="down", now=NOW + 3600)
+    assert len(site.slack_calls(run)) == 2
+    assert site.untold() == kept
+    run = site.run("run", slack="ok", now=NOW + 7200)
+    assert [text for _, text in run.state["posted"]] == kept
+    assert site.file("untold") is None
+
+
+def test_without_an_address_the_run_is_the_same(site: Site):
+    run = site.run("run")
+    assert run.returncode == 0
+    assert run.last == DONE
+    assert site.untold() == [message("done")]
+    assert f"{WAITS}no address is set" in run.lines
+    assert site.slack_calls(run) == []
+    assert site.links() == {"current": NEW, "previous": OLD}
+
+
+def test_an_address_file_that_others_can_read_is_not_used(site: Site):
+    site.set_address(mode=0o644)
+    run = site.run("run")
+    assert run.last == DONE
+    assert run.state["posted"] == [] and site.slack_calls(run) == []
+    assert site.untold() == [message("done")]
+    assert f"{WAITS}the Slack address file is not one that can be used" in run.lines
+    site.set_address(owner="nzgd_map:nzgd_map")  # not root's
+    run = site.run("run", now=NOW + 3600)
+    assert run.state["posted"] == [] and site.slack_calls(run) == []
+    assert ADDRESS not in run.output
+
+
+def test_an_address_without_a_final_newline_is_posted(site: Site):
+    path = site.set_address()
+    path.write_text(ADDRESS)
+    run = site.run("run")
+    assert run.state["posted"] == [(ADDRESS, message("done"))]
+
+
+def test_a_stop_is_recalled_each_week(site: Site):
+    site.make_upload(curated_schema_version=2)
+    assert site.run("run", check="real").returncode == 1
+    reminder = message("reminder", "2027-01-15")
+    run = site.run("run", now=NOW + 6 * DAY)
+    assert run.returncode == 0, run.output
+    assert site.untold() == [message("refused")]
+    run = site.run("run", now=NOW + 7 * DAY)
+    assert run.last == f"done: stopped since {NOW_UTC}; nothing was done"
+    assert site.untold() == [message("refused"), reminder]
+    assert site.file("STOPPED") == note(site, "refused", reminded=NOW + 7 * DAY)
+    site.run("run", now=NOW + 8 * DAY)
+    assert site.untold() == [message("refused"), reminder]
+    site.run("run", now=NOW + 14 * DAY)
+    assert site.untold() == [message("refused"), reminder, reminder]
+
+
+@pytest.mark.parametrize("before, told", [(22, False), (23, True), (24, False)])
+def test_a_day_without_work_is_told_once(site: Site, before: int, told: bool):
+    # BEFORE hours have gone: this run is the next one.
+    site.write(
+        "could-not-work",
+        f"count={before}\nsince=2027-01-14T08:00:00Z\nreason=the site is not healthy\n",
+    )
+    run = site.run("run", health="unhealthy")
+    assert run.last == "done: nothing this hour: the site is not healthy"
+    reason = "the site is not healthy"
+    assert site.untold() == ([message("no_work", reason)] if told else [])
+    if told:
+        run = site.run("run", health="healthy")  # a good run: the count goes
+        assert site.file("could-not-work") is None
+
+
+def test_a_day_without_work_is_told_again_each_week(site: Site):
+    for count, told in [(24 + 168 - 1, True), (24 + 168, False), (24 + 167 * 2, False)]:
+        site.write("untold", "")
+        site.write(
+            "could-not-work",
+            f"count={count}\nsince=2027-01-14T08:00:00Z\nreason=the site is not healthy\n",
+        )
+        site.run("run", health="unhealthy")
+        assert bool(site.untold()) == told, count
+
+
+def test_twenty_three_runs_in_a_row_tell_nothing_and_the_24th_tells(site: Site):
+    for number in range(1, 25):
+        run = site.run("run", health="unhealthy", now=NOW + number * 3600)
+        assert run.returncode == 0, run.output
+        assert len(site.untold()) == (1 if number == 24 else 0), number
+    site.run("run", health="unhealthy", now=NOW + 25 * 3600)
+    assert len(site.untold()) == 1
+
+
+# ---------------------------------------------------- the Slack address
+
+
+def test_the_address_is_set_without_being_shown(site: Site):
+    run = site.run("slack-address", input=ADDRESS + "\n")
+    assert run.returncode == 0, run.output
+    assert run.last == SET
+    folder, path = site.base / "secret", site.base / "secret/slack_webhook"
+    assert path.read_text() == ADDRESS + "\n"
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert folder.stat().st_mode & 0o777 == 0o700
+    assert site.owner(path) == "root:root" and site.owner(folder) == "root:root"
+    assert sorted(item.name for item in folder.iterdir()) == ["slack_webhook"]
+    assert "hooks.slack.com" not in run.output
+    for call in run.state["calls"]:
+        assert "hooks.slack.com" not in " ".join(call), call
+    assert run.state["gex_ran"] == []
+    # What it sets is what the next run posts with.
+    run = site.run("run")
+    assert run.state["posted"] == [(ADDRESS, message("done"))]
+
+
+def test_the_address_is_set_from_input_without_a_newline_and_without_bot_settings(
+    site: Site,
+):
+    env = site.release / "deployment.env"
+    env.write_text(
+        "".join(
+            line + "\n"
+            for line in env.read_text().splitlines()
+            if not line.startswith("NZGD_MAP_BOT_")
+        )
+    )
+    run = site.run("slack-address", input=ADDRESS)
+    assert run.last == SET, run.output
+    assert (site.base / "secret/slack_webhook").read_text() == ADDRESS + "\n"
+
+
+@pytest.mark.parametrize(
+    "line", ["", "https://example.org/x", "https://hooks.slack.com/services/T/B/x y"]
+)
+def test_another_address_is_not_set(site: Site, line: str):
+    other = "https://hooks.slack.com/services/T1111/B1111/yyyyyyyyyyyyyyyy"
+    path = site.set_address()
+    path.write_text(other + "\n")
+    run = site.run("slack-address", input=line + "\n")
+    assert run.returncode == 1
+    assert run.last == NOT_AN_ADDRESS
+    assert path.read_text() == other + "\n"
+    assert sorted(item.name for item in path.parent.iterdir()) == ["slack_webhook"]
+    assert not site.state_folder.exists()
+
+
+def test_the_address_is_not_set_where_there_is_none_to_read(site: Site):
+    run = site.run("slack-address", input="")
+    assert run.last == NOT_AN_ADDRESS
+    assert not (site.base / "secret").exists()
+
+
+@pytest.mark.parametrize("who", [{"uid": "1000"}, {"hostname": "hypocentre"}])
+def test_the_address_is_set_only_with_sudo_on_mantle(site: Site, who: dict[str, str]):
+    run = site.run("slack-address", input=ADDRESS + "\n", **who)
+    assert run.last == "refused: run this with sudo on Mantle"
+    assert not (site.base / "secret").exists()
