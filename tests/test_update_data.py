@@ -778,6 +778,16 @@ def test_a_rehearsed_failure_goes_to_the_new_data_and_comes_back(site: Site):
     assert not any(line.startswith("done:") for line in run.lines)
 
 
+def test_a_rehearsal_where_the_site_does_not_come_up_is_a_real_failure(site: Site):
+    run = site.run("--rehearse-failure", str(site.source), start_faults=["fail"])
+    assert run.last == PUT_BACK
+    assert run.returncode == 1
+    assert JOURNAL in run.lines
+    assert not any(line.startswith("Rehearsal:") for line in run.lines)
+    assert site.links() == {"current": OLD, "previous": EARLIER}
+    assert not (site.data / NEW).exists()
+
+
 def test_a_rehearsal_that_really_fails_says_so(site: Site):
     run = site.run("--rehearse-failure", str(site.source), every_start_fails=True)
     assert run.last == NOT_BACK
@@ -902,6 +912,19 @@ def test_an_interruption_puts_everything_back(
         assert run.last == INTERRUPTED
         assert_nothing_changed(site, run)
     assert site.leftovers() == []
+
+
+def test_an_interruption_under_a_rehearsal_is_a_real_interruption(site: Site):
+    process = site.start("--rehearse-failure", str(site.source), block={"restart": [1]})
+    site.wait_until_blocked("restart", process)
+    os.kill(process.pid, signal.SIGTERM)
+    site.release_block("restart")
+    run = site.finish(process)
+    assert run.returncode == 128 + signal.SIGTERM
+    assert run.last == INTERRUPTED_BACK
+    assert not any(line.startswith("Rehearsal:") for line in run.lines)
+    assert site.links() == {"current": OLD, "previous": EARLIER}
+    assert not (site.data / NEW).exists()
 
 
 def test_an_interruption_where_the_return_fails_too_says_so(site: Site):

@@ -28,6 +28,7 @@ update_last=""         # the line the script ends with
 update_phase=checking  # checking: nothing has changed; switched; done
 update_interrupt=0     # 1 after Ctrl-C, a kill or a lost connection
 update_rehearse=0      # 1 with --rehearse-failure
+update_rehearsing=0    # 1 only from the point where the rehearsed failure begins
 data_incoming=""
 data_made=""
 
@@ -52,7 +53,7 @@ update_put_back() {
         && data_set_link previous "$update_before_previous" \
         && links=1
     # In a rehearsal the site came up: there is no journal to read.
-    (( update_interrupt || update_rehearse )) || update_journal
+    (( update_interrupt || update_rehearsing )) || update_journal
     echo "Putting the site back on $update_before; this can take some minutes." >&2
     if (( links )) \
         && { systemctl reset-failed nzgd_map.service; systemctl restart nzgd_map.service; } \
@@ -60,7 +61,7 @@ update_put_back() {
         data_discard
         if (( update_interrupt )); then
             update_last="failed: interrupted; the site serves $update_before again"
-        elif (( update_rehearse )); then
+        elif (( update_rehearsing )); then
             update_last="failed: a rehearsal: the site was taken to $update_version and put back; it serves $update_before again"
         else
             update_last="failed: the site did not come up on $update_version; it serves $update_before again"
@@ -181,6 +182,7 @@ update_build=$(data_serves "$data_base/data/$update_version")
 
 if (( update_rehearse )); then
     echo "Rehearsal: the site came up on $update_version; now acting as if it had not."
+    update_rehearsing=1
     exit 1  # update_put_back takes it from here
 fi
 
