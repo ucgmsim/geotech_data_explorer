@@ -19,7 +19,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
-from stand_ins import EARLIER, FILES, NEW, NEW_BUILD, OLD, Run, make_version
+from stand_ins import EARLIER, FILES, NEW, NEW_BUILD, OLD, Run, make_version, tree
 from test_update_data import RELEASE_ID
 from test_update_data import Site as UpdateDataSite
 
@@ -28,7 +28,16 @@ pytestmark = pytest.mark.skipif(
     reason="auto-update uses POSIX shell tools.",
 )
 GROUP = "geotech"
-AS_GROUP = ["--reuid", "nobody", "--regid", GROUP, "--clear-groups", "--"]
+AS_GROUP = [
+    "--reuid",
+    "nobody",
+    "--regid",
+    GROUP,
+    "--clear-groups",
+    "--reset-env",
+    "--",
+]
+TIMER = "nzgd_map-auto-update.timer"
 # The bot's folder in the release's settings; the tests' is under tmp_path.
 BOT_FOLDER = "/mnt/new_data/geotech_bot"
 NOW = 1800000000  # the stand-in clock
@@ -98,6 +107,7 @@ class Site(UpdateDataSite):
     scripts = (*UpdateDataSite.scripts, "auto-update.sh", "slack_post.py")
 
     def __init__(self, tmp_path: Path) -> None:
+        self.timer_unit = tmp_path.resolve() / "unit" / TIMER
         self.bot = tmp_path.resolve() / "bot"
         self.workspace = self.bot / "builds" / "2027-01-09"
         self.gex = self.bot / "code/geotech_extract/.venv/bin/gex"
@@ -118,12 +128,24 @@ class Site(UpdateDataSite):
         for name, old, new in [
             ("deployment.env", BOT_FOLDER, str(self.bot)),
             ("auto-update.sh", "auto_wait_back=240\n", "auto_wait_back=1\n"),
+            # The reader of the bot's answer may wait two seconds, not 130.
+            ("auto-update.sh", "timeout 130 python3", "timeout 2 python3"),
+            (
+                "auto-update.sh",
+                "/etc/systemd/system/" + TIMER,
+                str(self.timer_unit),
+            ),
         ]:
             path = self.release / name
             text = path.read_text()
             assert old in text, f"{old!r} is not in {name}"
             path.write_text(text.replace(old, new))
         (self.base / "auto-update").symlink_to(f"releases/{RELEASE_ID}/auto-update.sh")
+
+    def install_timer(self, enabled: bool = False) -> None:
+        """Install the timer's unit, as a release that has it does."""
+        self.timer_unit.write_text("[Timer]\n")
+        self.set(timer_installed=True, timer_enabled=enabled)
 
     def make_upload(self, **stamps: object) -> Path:
         """The bot's version NEW as the bot leaves it: three databases, their sums."""
@@ -217,6 +239,7 @@ def note(
     version: str = NEW,
     before: str = OLD,
     reminded: int = NOW,
+    rehearsal: bool = False,
 ) -> str:
     """The note STOPPED, line by line."""
     lines = [
@@ -226,6 +249,7 @@ def note(
         f"before={before}",
         "detail=journalctl -u nzgd_map-auto-update.service",
         f"go_on=sudo {site.base}/auto-update resume",
+        *(["rehearsal=yes"] if rehearsal else []),
         f"reminded={reminded}",
     ]
     return "".join(line + "\n" for line in lines)
@@ -457,7 +481,7 @@ def test_an_interrupted_run_before_an_update_changes_nothing(site: Site):
     site.release_block("gex")
     run = site.finish(process)
     assert run.returncode == 128 + signal.SIGTERM
-    assert run.last == "failed: interrupted"
+    assert run.last == "refused: interrupted; nothing was changed"
     assert site.updates() == []
     assert sorted(path.name for path in site.state_folder.iterdir()) == [".lock"]
 
@@ -666,7 +690,24 @@ def test_it_runs_only_with_sudo_on_mantle(site: Site, who: dict[str, str]):
     assert not site.state_folder.exists()
 
 
-@pytest.mark.parametrize("arguments", [[], ["unknown"], ["run", "--other"], ["--run"]])
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        [],
+        ["unknown"],
+        ["run", "--other"],
+        ["--run"],
+        ["resume", "--other"],
+        ["resume", "--rehearse-failure"],
+        ["run", "--skip"],
+        ["run", "--rehearse-failure", "--skip"],
+        ["status", "--skip"],
+        ["on", "now"],
+        ["off", ""],
+        ["run", ""],
+        ["resume", "--skip", "--skip"],
+    ],
+)
 def test_wrong_usage_is_refused(site: Site, arguments: list[str]):
     run = site.run(*arguments)
     assert run.last == USAGE
@@ -1020,3 +1061,446 @@ def test_a_call_of_the_posting_that_is_not_the_expected_one_does_not_run(site: S
     with pytest.raises(AssertionError, match="slack_post.py"):
         site.execute([*call, str(site.release / "slack_post.py"), ADDRESS])
     assert site.state()["posted"] == []
+
+
+# ----------------------------------------------- status: what is, and no change
+
+TOP = "Automatic updates: "
+SERVES = f"The site serves: {OLD}"
+BOT = f"The bot's last version: {NEW}"
+NOTHING_WAITS = "Messages waiting for Slack: 0"
+
+
+def assert_status(run: Run, *lines: str) -> None:
+    """The lines of status, then `done:` with the first of them, and status 0."""
+    assert run.returncode == 0, run.output
+    assert run.lines == [*lines, f"done: {lines[0]}"], run.output
+
+
+def test_status_says_what_is_and_changes_nothing(site: Site):
+    site.install_timer()
+    before = tree(site.base)
+    run = site.run("status")
+    assert_status(
+        run,
+        TOP + "off",
+        "Stopped: no",
+        SERVES,
+        BOT,
+        "Dealt with: none",
+        "Slack address: not set",
+        NOTHING_WAITS,
+    )
+    # Not even the state folder is made, and nothing is posted.
+    assert not site.state_folder.exists()
+    assert tree(site.base) == before
+    assert run.state["posted"] == []
+
+    # On, with a dealt-with version, an address, messages that wait, and hours.
+    site.install_timer(enabled=True)
+    site.set_address()
+    site.write("seen", f"{LATER}\n")
+    site.write("untold", "Website: one.\nWebsite: two.\n")
+    site.write(
+        "could-not-work",
+        "count=3\nsince=2027-01-15T05:00:00Z\nreason=the site is not healthy\n",
+    )
+    before = tree(site.base)
+    run = site.run("status")
+    assert_status(
+        run,
+        TOP + "on",
+        "Stopped: no",
+        SERVES,
+        BOT,
+        f"Dealt with: {LATER}",
+        "Slack address: set",
+        "Messages waiting for Slack: 2",
+        "Hours in a row without work: 3 (the site is not healthy)",
+    )
+    assert tree(site.base) == before
+    assert run.state["posted"] == [] and site.slack_calls(run) == []
+
+    # Stopped.
+    site.write("STOPPED", note(site, "put_back"))
+    before = tree(site.base)
+    run = site.run("status")
+    assert run.lines[1] == (
+        f"Stopped: since {NOW_UTC}, {WORDS['put_back']}, version {NEW}; "
+        f"to go on: sudo {site.base}/auto-update resume"
+    )
+    assert tree(site.base) == before
+
+
+def test_status_without_a_timer_a_bot_or_a_state_folder(site: Site):
+    run = site.run("status", bot_status="fail")
+    assert_status(
+        run,
+        TOP + "not installed",
+        "Stopped: no",
+        SERVES,
+        "The bot's last version: could not be read",
+        "Dealt with: none",
+        "Slack address: not set",
+        NOTHING_WAITS,
+    )
+    assert not site.state_folder.exists()
+    # No hour is counted for a bot that cannot be read.
+    site.write("STOPPED", note(site, "refused"))
+    run = site.run("status", bot_status={"format": 1, "last_version": None})
+    assert run.lines[3] == "The bot's last version: none yet"
+    assert site.file("could-not-work") is None
+    run = site.run("status", bot_status={"format": 2})
+    assert run.lines[3] == "The bot's last version: could not be read"
+    assert site.file("could-not-work") is None
+
+
+def test_status_of_a_rehearsed_stop_and_of_an_address_that_is_not_usable(site: Site):
+    site.set_address(mode=0o644)
+    site.write("STOPPED", note(site, "put_back", rehearsal=True))
+    run = site.run("status")
+    assert run.lines[1] == (
+        f"Stopped: since {NOW_UTC}, {WORDS['put_back']}, version {NEW} (a rehearsal); "
+        f"to go on: sudo {site.base}/auto-update resume"
+    )
+    assert run.lines[5] == "Slack address: not usable"
+
+
+def test_status_prints_no_line_that_was_written_into_a_file(site: Site):
+    site.write(
+        "STOPPED",
+        "at=not a time\nkind=surprise\nversion=$(rm -rf x)\ngo_on=rm -rf /\n",
+    )
+    site.write("could-not-work", "count=2\nsince=x\nreason=<script>\n")
+    run = site.run("status")
+    assert run.lines[1] == (
+        "Stopped: since a time that is not known, a kind of stop that is not "
+        f"known, no version named; to go on: sudo {site.base}/auto-update resume"
+    )
+    assert (
+        run.lines[-2] == "Hours in a row without work: 2 (a reason that is not known)"
+    )
+    assert "rm -rf" not in run.output and "script" not in run.output
+
+
+def test_status_holds_no_hidden_file_against_the_state(site: Site):
+    site.write(".seen.AbCd1234", "x\n")
+    before = tree(site.base)
+    run = site.run("status")
+    assert run.returncode == 0
+    assert tree(site.base) == before
+    assert ".seen" not in run.output
+
+
+# ------------------------------------------------------------------ on and off
+
+
+def test_on_needs_the_timer_an_address_and_slack(site: Site):
+    run = site.run("on")
+    assert (
+        run.last == "refused: the timer is not installed; install a release that has it"
+    )
+    assert run.returncode == 1
+    site.install_timer()
+    run = site.run("on")
+    assert run.last == (
+        f"refused: set the Slack address first: sudo {site.base}/auto-update slack-address"
+    )
+    assert run.returncode == 1
+    site.set_address()
+    run = site.run("on", slack="down")
+    assert run.last == (
+        "refused: Slack did not take the test message; automatic updates stay off"
+    )
+    assert f"Slack said: {DOWN}" in run.lines
+    assert run.returncode == 1
+    assert run.state["timer_enabled"] is False
+    assert ["enable", "--now", TIMER] not in run.calls("systemctl")
+    assert site.untold() == [] and not site.state_folder.exists()
+
+
+def test_on_posts_the_test_message_and_switches_on(site: Site):
+    site.install_timer()
+    site.set_address()
+    run = site.run("on")
+    assert run.returncode == 0, run.output
+    assert (
+        run.last == "done: automatic updates are on; the next look is within the hour"
+    )
+    assert run.state["posted"] == [
+        (
+            ADDRESS,
+            "Website: test message. Automatic data updates are being switched on.",
+        )
+    ]
+    assert run.state["timer_enabled"] is True
+    assert ["enable", "--now", TIMER] in run.calls("systemctl")
+    assert not site.state_folder.exists()  # told directly, never through untold
+    assert ADDRESS not in run.output
+
+
+def test_the_timer_is_not_switched_on_before_the_message_was_taken(site: Site):
+    site.install_timer()
+    site.set_address()
+    process = site.start("on", block={"slack": [1]})
+    site.wait_until_blocked("slack", process)
+    assert site.state()["timer_enabled"] is False
+    site.release_block("slack")
+    assert site.finish(process).returncode == 0
+    assert site.state()["timer_enabled"] is True
+
+
+def test_off_switches_off_also_when_slack_is_down(site: Site):
+    run = site.run("off")
+    assert (
+        run.last
+        == "refused: the timer is not installed; there is nothing to switch off"
+    )
+    site.install_timer(enabled=True)
+    site.set_address()
+    run = site.run("off", slack="down")
+    assert run.returncode == 0, run.output
+    assert run.last == "done: automatic updates are off"
+    assert run.state["timer_enabled"] is False
+    assert ["disable", "--now", TIMER] in run.calls("systemctl")
+    assert f"The team was not told: {DOWN}" in run.lines
+    # Kept nowhere: no later run sends it.
+    assert not site.state_folder.exists()
+    site.install_timer(enabled=True)
+    run = site.run("off", slack="ok")
+    assert run.state["posted"] == [
+        (ADDRESS, "Website: automatic data updates were switched off by a person.")
+    ]
+    assert run.last == "done: automatic updates are off"
+    # Without an address the switching off is the same.
+    (site.base / "secret" / "slack_webhook").unlink()
+    site.install_timer(enabled=True)
+    run = site.run("off")
+    assert run.last == "done: automatic updates are off"
+    assert run.state["timer_enabled"] is False
+
+
+# ---------------------------------------------------------------------- resume
+
+
+def test_resume_tries_the_version_again(site: Site):
+    site.make_upload(curated_schema_version=2)
+    assert site.run("run", check="real").returncode == 1
+    assert site.run("run", check="real", now=NOW + 3600).returncode == 0
+    assert len(site.updates()) == 1
+    run = site.run("resume")
+    assert run.returncode == 0, run.output
+    assert run.last == (
+        f"done: automatic updates go on; {NEW} is tried again at the next look"
+    )
+    assert site.file("STOPPED") is None and site.file("trying") is None
+    site.make_upload()
+    run = site.run("run", now=NOW + 7200)
+    assert run.last == DONE
+    assert len(site.updates()) == 2
+
+
+def test_resume_removes_trying_of_a_run_that_was_cut_short(site: Site):
+    site.write("trying", f"{NEW}\n")
+    assert site.run("run").returncode == 1
+    assert site.run("resume").returncode == 0
+    assert site.file("trying") is None and site.file("STOPPED") is None
+    assert site.run("run").last == DONE
+
+
+def test_resume_skip_awaits_the_next_version(site: Site):
+    site.make_upload(curated_schema_version=2)
+    assert site.run("run", check="real").returncode == 1
+    run = site.run("resume", "--skip")
+    assert run.returncode == 0, run.output
+    assert run.last == (
+        f"done: automatic updates go on; {NEW} is left out, and the next version is awaited"
+    )
+    assert site.file("seen") == f"{NEW}\n"
+    assert site.file("STOPPED") is None and site.file("trying") is None
+    run = site.run("run", now=NOW + 3600)
+    assert run.last == f"done: nothing new; the bot's last version is {NEW}"
+    assert len(site.updates()) == 1
+
+
+def test_resume_without_a_stop_is_refused(site: Site):
+    site.write("seen", f"{LATER}\n")
+    for arguments in [("resume",), ("resume", "--skip")]:
+        run = site.run(*arguments)
+        assert run.returncode == 1
+        assert run.last == "refused: automatic updates are not stopped"
+    assert site.file("seen") == f"{LATER}\n"
+
+
+def test_skip_needs_a_version(site: Site):
+    stopped = note(site, "named", version="")
+    site.write("STOPPED", stopped)
+    site.write("trying", f"{NEW}\n")
+    run = site.run("resume", "--skip")
+    assert run.returncode == 1
+    assert run.last == "refused: the note names no version to skip"
+    assert site.file("STOPPED") == stopped and site.file("trying") == f"{NEW}\n"
+    assert site.file("seen") is None
+    # Without --skip a stop that names no version is mended all the same.
+    run = site.run("resume")
+    assert run.returncode == 0, run.output
+    assert run.last == (
+        "done: automatic updates go on; the bot's last version is looked at again "
+        "at the next look"
+    )
+    assert site.file("STOPPED") is None
+
+
+def test_resume_waits_for_no_run_and_changes_nothing_while_one_works(site: Site):
+    stopped = note(site, "refused")
+    site.write("STOPPED", stopped)
+    with held(site.state_folder / ".lock"):
+        run = site.run("resume")
+    assert run.returncode == 1
+    assert run.last == (
+        "refused: a run works now; give the command again when it has ended"
+    )
+    assert site.file("STOPPED") == stopped
+
+
+# ------------------------------------------------------------------ rehearsal
+
+
+def assert_rehearsed(site: Site, run: Run, seen: str | None = None) -> None:
+    """A rehearsal: there and back, a stop that says so, a message that says so."""
+    assert run.returncode == 1, run.output
+    assert run.last == STOPPED + WORDS["put_back"]
+    assert site.updates() == [
+        ["--read-group", GROUP, "--rehearse-failure", str(site.upload)]
+    ]
+    assert (
+        f"failed: a rehearsal: the site was taken to {NEW} and put back; "
+        f"it serves {OLD} again"
+    ) in run.lines
+    assert site.links() == {"current": OLD, "previous": EARLIER}
+    assert run.state["mount"] == str(site.data / OLD)
+    assert site.file("STOPPED") == note(site, "put_back", rehearsal=True)
+    assert site.untold() == [
+        message("put_back").replace("Website:", "Website (a rehearsal):", 1)
+    ]
+    assert site.file("trying") is None
+    assert site.file("seen") == seen  # as it was: a rehearsal never writes it
+
+
+def test_a_rehearsal_goes_there_and_back_and_stops(site: Site):
+    run = site.run("run", "--rehearse-failure")
+    assert_rehearsed(site, run)
+    assert site.untold()[0].startswith("Website (a rehearsal): did not come up on ")
+
+
+def test_a_rehearsal_of_a_version_that_was_dealt_with(site: Site):
+    site.write("seen", f"{NEW}\n")
+    run = site.run("run", "--rehearse-failure")
+    assert_rehearsed(site, run, seen=f"{NEW}\n")
+
+
+def test_a_rehearsal_of_what_the_site_serves_is_refused(site: Site):
+    site.serve(NEW, NEW_BUILD)
+    run = site.run("run", "--rehearse-failure")
+    assert run.returncode == 1
+    assert run.last == (
+        f"refused: the site serves {NEW} already; go back first "
+        "(update-data --back), then rehearse"
+    )
+    assert site.updates() == [] and run.restarts() == 0
+    assert site.file("STOPPED") is None and site.file("seen") is None
+    assert site.file("untold") is None
+
+
+def test_a_rehearsal_does_nothing_where_a_run_is_stopped(site: Site):
+    stopped = note(site, "refused")
+    site.write("STOPPED", stopped)
+    run = site.run("run", "--rehearse-failure")
+    assert run.returncode == 0
+    assert run.last == f"done: stopped since {NOW_UTC}; nothing was done"
+    assert site.updates() == [] and site.file("STOPPED") == stopped
+
+
+def test_after_a_rehearsal_resume_and_run_put_the_version_on(site: Site):
+    assert_rehearsed(site, site.run("run", "--rehearse-failure"))
+    assert site.run("resume").returncode == 0
+    run = site.run("run", now=NOW + 3600)
+    assert run.last == DONE
+    assert site.links() == {"current": NEW, "previous": OLD}
+    assert site.file("seen") == f"{NEW}\n"
+    assert site.updates()[-1] == ["--read-group", GROUP, str(site.upload)]
+
+
+# ------------------------------------- the fixes the review of the run asked for
+
+
+def test_a_failure_before_trying_is_a_refusal_that_changed_nothing(site: Site):
+    if os.geteuid() == 0:
+        pytest.skip("a folder that root cannot write is not made here")
+    assert site.run("run", health="unhealthy").returncode == 0  # makes .lock
+    site.state_folder.chmod(0o555)
+    try:
+        run = site.run("run", health="unhealthy", now=NOW + 3600)
+    finally:
+        site.state_folder.chmod(0o755)
+    assert run.returncode != 0
+    assert run.last == (
+        "refused: a step failed (see the lines above); nothing was changed"
+    )
+    assert site.updates() == []
+    # Where trying cannot be written, nothing was changed either.
+    (site.state_folder / "could-not-work").unlink()
+    site.state_folder.chmod(0o555)
+    try:
+        run = site.run("run", health="healthy")
+    finally:
+        site.state_folder.chmod(0o755)
+    assert run.returncode != 0
+    assert "failed to create file" in run.output and "trying" in run.output
+    assert run.last == (
+        "refused: a step failed (see the lines above); nothing was changed"
+    )
+    assert site.updates() == [] and site.file("trying") is None
+
+
+def test_a_hidden_file_that_a_kill_left_is_removed(site: Site):
+    names = [".seen.AbCd1234", ".untold.zzzzZZZZ", ".could-not-work.01234567"]
+    kept = [".other.AbCd1234", ".seen.short", ".seen.AbCd12345", "seen.AbCd1234"]
+    for name in [*names, *kept]:
+        site.write(name, "x\n")
+    site.write(".lock", "")
+    run = site.run("run")
+    assert run.last == DONE
+    left = sorted(path.name for path in site.state_folder.iterdir())
+    assert left == sorted([".lock", "seen", "untold", *kept])
+    # Not where another run holds the lock: that run may be writing one.
+    site.write(".seen.AbCd1234", "x\n")
+    with held(site.state_folder / ".lock"):
+        assert site.run("run").last == "done: another run works"
+    assert (site.state_folder / ".seen.AbCd1234").exists()
+
+
+def test_the_bot_is_given_an_environment_of_its_own_and_nothing_else_is(site: Site):
+    site.set_address()
+    site.make_upload(curated_schema_version=2)
+    run = site.run("run", check="real", extra={"NZGD_TEST_LEAK": "root's variable"})
+    assert run.last == STOPPED + WORDS["refused"]
+    assert run.state["reset_env"] == ["timeout"]
+    assert run.state["gex_leaked"] == [False]
+    for call in run.calls("setpriv"):
+        assert ("--reset-env" in call) == (str(site.gex) in call), call
+    assert site.slack_calls(run) != []
+
+
+def test_the_bot_leaves_a_child_that_holds_its_output_open(site: Site):
+    started = time.monotonic()
+    run = site.run("run", bot_status="hang")
+    assert_nothing_this_hour(site, run, UNREADABLE)
+    assert time.monotonic() - started < 30
+
+
+def test_the_release_that_does_not_run_is_said_before_the_data_lock(site: Site):
+    site.unit.write_text(site.unit.read_text().replace(RELEASE_ID, "20261006"))
+    with held(site.data / ".lock"):
+        run = site.run("run")
+    assert_nothing_this_hour(site, run, "this release is not the one that runs")

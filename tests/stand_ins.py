@@ -23,6 +23,11 @@ which a stand-in reads faster than JSON):
   the state's ``slack`` is ``ok`` (as Slack taking it), checks that the group
   was ``nogroup``, and answers ``down`` with status 1 and the line that the
   real script writes;
+- ``setpriv`` takes ``--reset-env`` directly before ``--`` only, notes the
+  command that was given it (``reset_env``), and then runs it with no
+  variable but ``PATH``, ``NZGD_UPDATE_TEST_STATE`` and ``NZGD_TEST_RAN_AS``;
+- ``systemctl`` knows the timer ``nzgd_map-auto-update.timer`` (``timer_installed``,
+  ``timer_enabled``): ``is-enabled --quiet``, ``enable --now``, ``disable --now``;
 - the bot's ``gex``, put at the path that a test names, answers
   ``bot status TOML --json`` with the state's ``bot_status``, and notes the
   group and the folder it ran with, and the descriptors it was given.
@@ -426,15 +431,23 @@ def describe(path):
 
 
 def setpriv(state, args):
-    # setpriv --reuid nobody --regid GROUP --clear-groups -- COMMAND...
+    # setpriv --reuid nobody --regid GROUP --clear-groups [--reset-env] -- COMMAND...
+    # --reset-env only directly before the "--": the bot's command is given it.
     if not (
         len(args) > 6
         and args[:3] == ["--reuid", "nobody", "--regid"]
-        and args[4:6] == ["--clear-groups", "--"]
+        and args[4] == "--clear-groups"
     ):
         unexpected()
-    group, command = args[3], args[6:]
+    reset = args[5] == "--reset-env"
+    if args[5 + reset] != "--":
+        unexpected()
+    group, command = args[3], args[6 + reset:]
+    if not command:
+        unexpected()
     change(lambda state: state["groups_asked"].append(group))
+    if reset:
+        change(lambda state: state["reset_env"].append(os.path.basename(command[0])))
     if any(os.path.basename(given) == "slack_post.py" for given in command):
         # Only the one expected call; anything else must never reach Slack.
         if not (len(command) == 3 and command[:2] == ["python3", "-I"]
@@ -447,8 +460,13 @@ def setpriv(state, args):
         if os.path.realpath(given) in unreadable:
             print(f"cat: {given}: Permission denied", file=sys.stderr)
             sys.exit(1)
-    # A stand-in that the command starts can tell that it runs with GROUP's rights.
-    os.execvpe(command[0], command, {**os.environ, "NZGD_TEST_RAN_AS": group})
+    # A stand-in that the command starts can tell that it runs with GROUP's
+    # rights. With --reset-env the child keeps only what the stand-ins need.
+    kept = {**os.environ, "NZGD_TEST_RAN_AS": group}
+    if reset:
+        keep = ("PATH", "NZGD_UPDATE_TEST_STATE", "NZGD_TEST_RAN_AS")
+        kept = {name: value for name, value in kept.items() if name in keep}
+    os.execvpe(command[0], command, kept)
 
 
 def post(state, group):
@@ -477,8 +495,17 @@ def bot_status(state):
         given.append(descriptor)
     ran = [os.environ.get("NZGD_TEST_RAN_AS"), os.getcwd(), given]
     change(lambda state: state["gex_ran"].append(ran))
+    leaked = "NZGD_TEST_LEAK" in os.environ
+    change(lambda state: state["gex_leaked"].append(leaked))
     wait_if_asked("gex")
     answer = state["bot_status"]
+    if answer == "hang":
+        # gex ends, but a child it left holds its output open for a while.
+        if os.fork() == 0:
+            os.dup2(os.open(os.devnull, os.O_WRONLY), 2)
+            time.sleep(6)
+            os._exit(0)
+        return
     if answer == "fail":
         print("Error: the bot's memory cannot be read (a stand-in's answer)",
               file=sys.stderr)
@@ -538,6 +565,21 @@ def docker(state, args):
         unexpected()
 
 
+def timer(state, args):
+    # The timer of automatic updates: installed, and enabled or not.
+    if not state["timer_installed"]:
+        print("Failed to get unit file state for nzgd_map-auto-update.timer: "
+              "No such file or directory", file=sys.stderr)
+        sys.exit(1)
+    if args == ["is-enabled", "--quiet"]:
+        sys.exit(0 if state["timer_enabled"] else 1)
+    elif args in (["enable", "--now"], ["disable", "--now"]):
+        on = args[0] == "enable"
+        change(lambda state: state.update(timer_enabled=on))
+    else:
+        unexpected()
+
+
 def systemctl(state, args):
     unit = state["unit"]
     if args in (["restart", "nzgd_map.service"], ["start", "nzgd_map.service"]):
@@ -572,6 +614,8 @@ def systemctl(state, args):
         sys.exit(0 if state["enabled"] else 1)
     elif args == ["show", "nzgd_map.service", "-p", "DropInPaths", "--value"]:
         print(state["drop_ins"])
+    elif args[-1:] == ["nzgd_map-auto-update.timer"]:
+        timer(state, args[:-1])
     else:
         unexpected()
 
@@ -770,6 +814,10 @@ class Machine:
                     "images": [],
                     "owners": {},
                     "enabled": True,
+                    "timer_installed": False,
+                    "timer_enabled": False,
+                    "reset_env": [],
+                    "gex_leaked": [],
                     "drop_ins": "",
                     "mount_points": [],
                     "port_used": False,

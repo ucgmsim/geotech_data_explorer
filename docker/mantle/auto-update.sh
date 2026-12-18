@@ -5,6 +5,17 @@
 #
 #   sudo /mnt/new_data/web_apps/nzgd_map/auto-update run
 #
+# A person gives, by hand, through the same link:
+#   status                  what is, in a few lines; it changes nothing
+#   on, off                 switch the timer on (after a test message that
+#                           Slack took) or off
+#   resume [--skip]         go on after a stop; with --skip, leave out the
+#                           version that stopped it
+#   run --rehearse-failure  a run that makes update-data fail on purpose, to
+#                           see the stop and its message (the site goes to the
+#                           new data and back)
+#   slack-address           set the address of the team's Slack channel
+#
 # A run asks the bot for its last version (with the rights of the bot's group
 # only), and where that version is new, gives its folder to this release's
 # update-data.sh. What the runs did is kept in auto-update-state/, beside data/:
@@ -18,20 +29,32 @@
 # database holds. Those lines are in the journal of nzgd_map-auto-update.service.
 #
 # Its last line says what happened: "done:" (also where there was nothing to
-# do), "refused:" (nothing was changed) or "failed:" (automatic updates are
-# stopped, and wait for a person). docker/mantle/README.md says what to do.
+# do), "refused:" (nothing was changed) or "failed:". Where "failed:" says that
+# automatic updates are stopped, they wait for a person. Two other "failed:"
+# lines (an interruption, or a step that failed unforeseen) stop nothing by
+# themselves: they are the last line only where the run had begun to put a
+# version on (trying was written), and the next run then stops as cut short.
+# Before that the same two end "refused:", with "nothing was changed".
+# docker/mantle/README.md says what to do.
 set -euo pipefail
 export LC_ALL=C  # so that [A-Za-z] means plain letters, in every locale
 umask 022
 
 auto_release=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
 auto_unit=/etc/systemd/system/nzgd_map.service
+auto_timer_unit=/etc/systemd/system/nzgd_map-auto-update.timer
+auto_timer=nzgd_map-auto-update.timer
 # How long the site may take to come back on its earlier data by itself after
 # update-data failed: systemd starts it again 15 seconds after each failure.
 auto_wait_back=240
 auto_usage="refused: give run, status, on, off, resume or slack-address"
 auto_link="<https://github.com/ucgmsim/geotech_data_explorer/blob/main/docker/mantle/README.md#9-automatic-updates|What to do>"
-auto_website=Website   # the first word of every message for the team
+auto_website=Website   # the first words of every message for the team
+auto_rehearse=0        # 1 for "run --rehearse-failure"
+auto_tried=0           # 1 once the run began to put a version on (or to stop)
+auto_first=""          # the first line that status said
+auto_command=""        # the command of the person: run, status, on, ...
+auto_option=""         # its option, where it has one
 auto_time_form='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
 auto_last=""           # the line the run ends with
 auto_looked=0          # 1 once the run got past step 3: it did its work this hour
@@ -44,7 +67,12 @@ auto_workspace=""      # the bot's workspace of that version, as the bot gives i
 auto_folder=""         # that version's folder, once it is checked
 auto_locked=0          # 1 once this run holds the lock of the state folder
 auto_temp=""           # a file being written that must not stay if the run ends
+auto_address_word=""   # set, not set or not usable: the state of the address
 auto_why=""            # why the last posting did not take place, in fixed words
+auto_hours=0           # hours in a row without work, from could-not-work
+auto_hours_since=""    # since when
+auto_hours_reason=""   # and why
+auto_reason_form="^[A-Za-z0-9 .,()'_-]{1,120}\$"
 auto_said_form='^[A-Za-z0-9 .()_-]{1,120}$'
 auto_address_form='^https://hooks\.slack\.com/services/[A-Za-z0-9/]+$'
 data_base=""           # the app's base folder, once the settings are read
@@ -76,7 +104,13 @@ auto_exit() {
     if (( auto_locked )); then
         auto_post_all || true
     fi
-    [[ -n $auto_last ]] || auto_last="failed: a step failed (see the lines above)"
+    if [[ -z $auto_last ]]; then
+        if (( auto_tried )); then
+            auto_last="failed: a step failed (see the lines above)"
+        else
+            auto_last="refused: a step failed (see the lines above); nothing was changed"
+        fi
+    fi
     if [[ $auto_last == done:* ]]; then
         printf '%s\n' "$auto_last"
     else
@@ -87,11 +121,15 @@ auto_exit() {
 
 # A kill, Ctrl-C or a lost connection. Nothing is changed here: a version that
 # update-data was putting on stays in trying, so that the next run stops and a
-# person looks (whether update-data finished is not known).
+# person looks (whether update-data finished is not known). Before trying was
+# written nothing was changed, and the line says so.
 auto_interrupted() {  # STATUS
     trap '' INT TERM HUP
     auto_looked=0
-    auto_end "failed: interrupted" "$1"
+    if (( auto_tried )); then
+        auto_end "failed: interrupted" "$1"
+    fi
+    auto_end "refused: interrupted; nothing was changed" "$1"
 }
 
 trap auto_exit EXIT
@@ -110,14 +148,17 @@ auto_environment() {
     source "$auto_release/deployment.env"
 }
 
-auto_settings() {
+# Succeed where the settings of the bot are all there, in their forms.
+auto_settings_usable() {
     local path
     for path in "${NZGD_MAP_BOT_FOLDER:-}" "${NZGD_MAP_BOT_GEX:-}" "${NZGD_MAP_BOT_TOML:-}"; do
-        [[ $path =~ ^/[A-Za-z0-9._/+-]+$ ]] \
-            || auto_end "refused: this release has no settings for the bot"
+        [[ $path =~ ^/[A-Za-z0-9._/+-]+$ ]] || return 1
     done
-    [[ ${NZGD_MAP_BOT_GROUP:-} =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] \
-        || auto_end "refused: this release has no settings for the bot"
+    [[ ${NZGD_MAP_BOT_GROUP:-} =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]
+}
+
+auto_settings() {
+    auto_settings_usable || auto_end "refused: this release has no settings for the bot"
 }
 
 # ------------------------------------------------------------- state files
@@ -241,6 +282,21 @@ auto_ignore_signals() {
 
 # ----------------------------------------------------------------- posting
 
+# Succeed where the file of the Slack address is there, root's, 600 and a plain
+# file. Else fail (2), and say why: auto_address_word is "not set" or "not
+# usable" (for status), auto_why the words for the team's eyes.
+auto_address_check() {
+    local file=$data_base/secret/slack_webhook
+    auto_address_word="not set"
+    auto_why="no address is set"
+    [[ -e $file || -L $file ]] || return 2
+    auto_address_word="not usable"
+    auto_why="the Slack address file is not one that can be used"
+    [[ -f $file && ! -L $file ]] || return 2
+    [[ $(stat -c '%u %g %a %F' -- "$file") == "0 0 600 regular file" ]] || return 2
+    auto_address_word=set
+}
+
 # Post LINE to Slack. Succeed only where Slack took it. The address is the one
 # line of root's file secret/slack_webhook; it is read by bash itself and
 # written into the pipe by bash itself, so that it is on no command line and in
@@ -249,11 +305,8 @@ auto_ignore_signals() {
 # is kept, in auto_why. Nothing here is traced or printed.
 auto_post() {  # LINE
     local file=$data_base/secret/slack_webhook address="" said="" status=0
-    auto_why="no address is set"
-    [[ -e $file || -L $file ]] || return 2
+    auto_address_check || return 2
     auto_why="the Slack address file is not one that can be used"
-    [[ -f $file && ! -L $file ]] || return 2
-    [[ $(stat -c '%u %g %a %F' -- "$file") == "0 0 600 regular file" ]] || return 2
     IFS= read -r address <"$file" || [[ -n $address ]] || return 2
     said=$({ printf '%s\n' "$address"; printf '%s\n' "$1"; } \
         | setpriv --reuid nobody --regid nogroup --clear-groups -- \
@@ -316,34 +369,52 @@ auto_stop_words() {  # KIND
 # where the detail is and how to go on; trying goes, as the note says all it
 # said. Then the team is told.
 auto_stop() {  # KIND [VERSION]
-    local kind=$1 version=${2:-} at
+    local kind=$1 version=${2:-} at rehearsal=()
+    auto_tried=1  # a failure from here on is not "nothing was changed"
     auto_ignore_signals
     at=$(auto_now)
+    if (( auto_rehearse )); then
+        rehearsal=("rehearsal=yes")
+    fi
     auto_write STOPPED "at=$at" "kind=$kind" "version=$version" "before=$auto_served" \
         "detail=journalctl -u nzgd_map-auto-update.service" \
-        "go_on=sudo $data_base/auto-update resume" "reminded=$(date +%s)"
+        "go_on=sudo $data_base/auto-update resume" "${rehearsal[@]}" "reminded=$(date +%s)"
     rm -f -- "$auto_state/trying"
     auto_tell "$kind" "$version" "$auto_served"
     auto_end "failed: automatic updates are stopped: $(auto_stop_words "$kind")"
+}
+
+# Set auto_hours (0 where none), auto_hours_since and auto_hours_reason (empty
+# where they are not usable) from could-not-work.
+auto_read_hours() {
+    local line
+    auto_hours=0
+    auto_hours_since=""
+    auto_hours_reason=""
+    [[ -f $auto_state/could-not-work ]] || return 0
+    while IFS= read -r line || [[ -n $line ]]; do
+        if [[ $line =~ ^count=([0-9]{1,9})$ ]]; then
+            auto_hours=$((10#${BASH_REMATCH[1]}))
+        elif [[ $line == since=* && ${line#since=} =~ $auto_time_form ]]; then
+            auto_hours_since=${line#since=}
+        elif [[ $line == reason=* && ${line#reason=} =~ $auto_reason_form ]]; then
+            auto_hours_reason=${line#reason=}
+        fi
+    done <"$auto_state/could-not-work"
 }
 
 # Nothing this hour, for REASON (fixed words): a state that passes, or that a
 # person mends, and no cause to stop. The next run tries again. The hours in a
 # row are counted, since the first of them, in could-not-work.
 auto_nothing_this_hour() {  # REASON
-    local line count=0 since=""
-    if [[ -f $auto_state/could-not-work ]]; then
-        while IFS= read -r line; do
-            if [[ $line =~ ^count=([0-9]{1,9})$ ]]; then
-                count=$((10#${BASH_REMATCH[1]}))
-            elif [[ $line == since=* && ${line#since=} =~ $auto_time_form ]]; then
-                since=${line#since=}
-            fi
-        done <"$auto_state/could-not-work"
-    fi
-    if (( count == 0 )) || [[ -z $since ]]; then
+    local count since
+    auto_read_hours
+    if (( auto_hours == 0 )) || [[ -z $auto_hours_since ]]; then
         count=0
         since=$(auto_now)
+    else
+        count=$auto_hours
+        since=$auto_hours_since
     fi
     count=$((count + 1))
     auto_write could-not-work "count=$count" "since=$since" "reason=$1"
@@ -357,14 +428,29 @@ auto_nothing_this_hour() {  # REASON
 
 # -------------------------------------------------------------- the steps
 
+# Remove what a run that was killed between mktemp and mv of auto_write left:
+# a hidden file of the form that auto_write makes, for one of the state files
+# (never .lock). Only where the lock is held: no other writer is at work.
+auto_remove_leftovers() {
+    local path
+    for path in "$auto_state"/.*.????????; do
+        [[ -f $path && ! -L $path ]] || continue
+        [[ ${path##*/} =~ ^\.(seen|trying|STOPPED|could-not-work|untold)\.[A-Za-z0-9]{8}$ ]] \
+            || continue
+        rm -f -- "$path"
+    done
+}
+
 # Step 0. One run at a time: the state folder's own lock, held on file
 # descriptor 8 (data-lib.sh holds the data's on 9) until the run ends. The
-# folder is made where the installer has not made it.
-auto_lock() {
+# folder is made where the installer has not made it. Where the lock is held,
+# the run ends with LINE and STATUS (a run: "done: another run works", 0).
+auto_lock() {  # [LINE [STATUS]]
     [[ -d $auto_state ]] || install -d -o root -g root -m 755 -- "$auto_state"
     exec 8>>"$auto_state/.lock"
-    flock -n 8 || auto_end "done: another run works" 0
+    flock -n 8 || auto_end "${1:-done: another run works}" "${2:-0}"
     auto_locked=1
+    auto_remove_leftovers
 }
 
 # Step 1. A version in trying: a run was cut short (a kill, or a restart of the
@@ -419,19 +505,26 @@ auto_data_free() {
 
 # Ask the bot for its last finished version. gex is the bot's code: it runs
 # with the rights of the bot's group alone (as the user nobody), never as root,
-# in /, without this run's lock, for two minutes at most. Root only parses its
+# in /, without this run's lock, for two minutes at most, and with an
+# environment of its own (--reset-env), not root's. Root only parses its
 # answer, with python3 -I: at most 1 MiB of it, and nothing of it comes out but
 # what it is, and the version's name and workspace, each a string of one line
-# (else empty). Sets auto_bot: unreadable, form (a format this release does not
-# know), none (no version yet) or version; and auto_name, auto_workspace.
-auto_ask_bot() {
+# (else empty). The parsing has a time limit of its own: gex may leave a child
+# that holds its output open, and the reader would wait for that for good.
+# With quiet, what gex says on its error output is dropped (status shows a
+# person no line of the bot). Sets auto_bot: unreadable, form (a format this
+# release does not know), none (no version yet) or version; and auto_name and
+# auto_workspace.
+auto_ask_bot() {  # [quiet]
     local said lines=()
     auto_bot=unreadable
     said=$(
-        (cd / && exec setpriv --reuid nobody --regid "$NZGD_MAP_BOT_GROUP" --clear-groups -- \
+        # status: what the bot says on its error output is not shown to a person.
+        [[ ${1:-} != quiet ]] || exec 2>/dev/null
+        (cd / && exec setpriv --reuid nobody --regid "$NZGD_MAP_BOT_GROUP" --clear-groups --reset-env -- \
             timeout 120 "$NZGD_MAP_BOT_GEX" bot status "$NZGD_MAP_BOT_TOML" --json) \
             </dev/null 8>&- \
-            | python3 -I -c '
+            | timeout 130 python3 -I -c '
 import json
 import sys
 
@@ -531,18 +624,26 @@ auto_check_named() {
 auto_decide() {
     local seen
     [[ $auto_bot == version ]] || auto_end "done: the bot has no version yet" 0
-    seen=$(auto_read_version seen)
-    if [[ -n $seen && $auto_name == "$seen" ]]; then
-        auto_end "done: nothing new; the bot's last version is $auto_name" 0
+    # A rehearsal may take a version that was dealt with: seen is not asked.
+    if (( ! auto_rehearse )); then
+        seen=$(auto_read_version seen)
+        if [[ -n $seen && $auto_name == "$seen" ]]; then
+            auto_end "done: nothing new; the bot's last version is $auto_name" 0
+        fi
     fi
     auto_check_named
     if [[ $auto_name == "$auto_served" ]]; then
+        if (( auto_rehearse )); then
+            auto_end "refused: the site serves $auto_name already; go back first (update-data --back), then rehearse"
+        fi
         auto_write seen "$auto_name"
         auto_end "done: the site serves $auto_name already" 0
     fi
     # Only the dates at the start of two names of the bot are compared: data
     # named for its build is always replaced, and so is a version of the day.
-    if data_is_bot_version "$auto_served" && [[ ${auto_name:0:10} < ${auto_served:0:10} ]]; then
+    # A rehearsal goes to the version all the same, and never writes seen.
+    if (( ! auto_rehearse )) && data_is_bot_version "$auto_served" \
+        && [[ ${auto_name:0:10} < ${auto_served:0:10} ]]; then
         auto_write seen "$auto_name"
         auto_end "done: $auto_name is older than $auto_served; left alone" 0
     fi
@@ -553,14 +654,19 @@ auto_decide() {
 # journal as they come; of them only the last is kept, in this run alone, to
 # tell what happened: it is never written to a file, nor told.
 auto_put_on() {
-    local line last="" status=0
-    auto_write trying "$auto_name"
+    local line last="" status=0 rehearsal=()
+    if (( auto_rehearse )); then
+        rehearsal=(--rehearse-failure)
+    fi
+    auto_tried=1
+    # Where trying cannot be written, nothing was changed.
+    auto_write trying "$auto_name" || { auto_tried=0; return 1; }
     echo "Putting $auto_name on the site with update-data."
     while IFS= read -r line || [[ -n $line ]]; do
         printf '%s\n' "$line"
         last=$line
-    done < <("$auto_release/update-data.sh" --read-group "$NZGD_MAP_BOT_GROUP" "$auto_folder" \
-        </dev/null 2>&1)
+    done < <("$auto_release/update-data.sh" --read-group "$NZGD_MAP_BOT_GROUP" \
+        "${rehearsal[@]}" "$auto_folder" </dev/null 2>&1)
     wait "$!" || status=$?
 
     if (( status == 0 )) && [[ $last == done:* ]]; then
@@ -620,21 +726,186 @@ auto_slack_address() {
     auto_end "done: the Slack address is set; its value is not printed" 0
 }
 
+# --------------------------------------------------------- the commands
+
+# The first line of the note STOPPED that begins NAME=, without that start.
+auto_note_field() {  # NAME
+    local line
+    while IFS= read -r line || [[ -n $line ]]; do
+        if [[ $line == "$1="* ]]; then
+            printf '%s\n' "${line#*=}"
+            return 0
+        fi
+    done <"$auto_state/STOPPED"
+}
+
+# Say LINE, and keep the first line that was said: status ends with it.
+auto_say() {  # LINE
+    [[ -n $auto_first ]] || auto_first=$1
+    printf '%s\n' "$1"
+}
+
+# status: what is, in a few lines. It changes nothing: it takes no lock, writes
+# no file (not the state folder, where that is not there), posts nothing, and
+# asks the bot as a run does but counts no hour. Where a thing cannot be read
+# it says so. What it prints of a file is checked for its form first.
+auto_status() {
+    local words version go_on waiting=() served bot rehearsal=""
+    if [[ ! -e $auto_timer_unit ]]; then
+        auto_say "Automatic updates: not installed"
+    elif systemctl is-enabled --quiet "$auto_timer" 2>/dev/null; then
+        auto_say "Automatic updates: on"
+    else
+        auto_say "Automatic updates: off"
+    fi
+
+    if [[ -e $auto_state/STOPPED ]]; then
+        words=$(auto_stop_words "$(auto_note_field kind)")
+        [[ -n $words ]] || words="a kind of stop that is not known"
+        version=$(auto_note_field version)
+        if auto_is_name "$version"; then
+            version="version $version"
+        else
+            version="no version named"
+        fi
+        go_on=$(auto_note_field go_on)
+        [[ $go_on =~ ^sudo\ /[A-Za-z0-9._/+-]+\ resume$ ]] \
+            || go_on="sudo $data_base/auto-update resume"
+        [[ $(auto_note_field rehearsal) != yes ]] || rehearsal=" (a rehearsal)"
+        auto_say "Stopped: since $(auto_stopped_at), $words, $version$rehearsal; to go on: $go_on"
+    else
+        auto_say "Stopped: no"
+    fi
+
+    auto_current
+    if [[ -z $auto_before ]]; then
+        served="nothing (data/current is not there)"
+    else
+        served=$(auto_shown "$(basename -- "$auto_before")")
+    fi
+    auto_say "The site serves: $served"
+
+    bot="could not be read"
+    if auto_settings_usable; then
+        auto_ask_bot quiet
+        case $auto_bot in
+            none) bot="none yet" ;;
+            version) bot=$(auto_shown "$auto_name") ;;
+        esac
+    fi
+    auto_say "The bot's last version: $bot"
+
+    version=$(auto_read_version seen)
+    auto_say "Dealt with: ${version:-none}"
+
+    auto_address_check || true
+    auto_say "Slack address: ${auto_address_word}"
+
+    if [[ -s $auto_state/untold ]]; then
+        mapfile -t waiting <"$auto_state/untold"
+    fi
+    auto_say "Messages waiting for Slack: ${#waiting[@]}"
+
+    auto_read_hours
+    if (( auto_hours > 0 )); then
+        auto_say "Hours in a row without work: $auto_hours (${auto_hours_reason:-a reason that is not known})"
+    fi
+    auto_end "done: $auto_first" 0
+}
+
+# Succeed where the timer's unit is installed.
+auto_timer_installed() {
+    [[ -e $auto_timer_unit ]]
+}
+
+# on: switch the timer on, but only after a test message that Slack took: a
+# stop that nobody hears of is what the team must not have. The message is
+# posted at once (never through untold, which a later run would send again).
+auto_on() {
+    local status=0
+    auto_timer_installed \
+        || auto_end "refused: the timer is not installed; install a release that has it"
+    auto_post "Website: test message. Automatic data updates are being switched on." \
+        || status=$?
+    if (( status == 2 )); then
+        auto_end "refused: set the Slack address first: sudo $data_base/auto-update slack-address"
+    elif (( status != 0 )); then
+        echo "Slack said: $auto_why"
+        auto_end "refused: Slack did not take the test message; automatic updates stay off"
+    fi
+    systemctl enable --now "$auto_timer"
+    auto_end "done: automatic updates are on; the next look is within the hour" 0
+}
+
+# off: switch the timer off, and tell the team once. The message is kept
+# nowhere where Slack does not take it: a run that is off has no later to send.
+auto_off() {
+    auto_timer_installed \
+        || auto_end "refused: the timer is not installed; there is nothing to switch off"
+    systemctl disable --now "$auto_timer"
+    if ! auto_post "Website: automatic data updates were switched off by a person."; then
+        echo "The team was not told: $auto_why"
+    fi
+    auto_end "done: automatic updates are off" 0
+}
+
+# resume [--skip]: go on after a stop, once a person has looked. It takes the
+# lock of the runs, so that it never changes the files under a run. The order
+# is such that a kill leaves a state that the person mends by giving the
+# command again: seen first (with --skip), then trying, and STOPPED last.
+auto_resume() {
+    local version
+    auto_lock "refused: a run works now; give the command again when it has ended" 1
+    [[ -e $auto_state/STOPPED ]] || auto_end "refused: automatic updates are not stopped"
+    version=$(auto_note_field version)
+    auto_is_name "$version" || version=""
+    if [[ $auto_option == --skip && -z $version ]]; then
+        auto_end "refused: the note names no version to skip"
+    fi
+    if [[ $auto_option == --skip ]]; then
+        auto_write seen "$version"
+    fi
+    rm -f -- "$auto_state/trying"
+    rm -f -- "$auto_state/STOPPED"
+    if [[ $auto_option == --skip ]]; then
+        auto_end "done: automatic updates go on; $version is left out, and the next version is awaited" 0
+    elif [[ -n $version ]]; then
+        auto_end "done: automatic updates go on; $version is tried again at the next look" 0
+    fi
+    auto_end "done: automatic updates go on; the bot's last version is looked at again at the next look" 0
+}
+
 # ---------------------------------------------------------------- the run
 
 [[ $(id -u) == 0 && $(hostname -s) == mantle ]] || auto_end "refused: run this with sudo on Mantle"
-[[ $# == 1 && ( $1 == run || $1 == slack-address ) ]] || auto_end "$auto_usage"
+auto_command=${1:-}
+case "$#:$auto_command:${2:-}" in
+    1:run: | 1:status: | 1:on: | 1:off: | 1:resume: | 1:slack-address:) ;;
+    2:run:--rehearse-failure)
+        auto_rehearse=1
+        auto_website="Website (a rehearsal)" ;;
+    2:resume:--skip) auto_option=--skip ;;
+    *) auto_end "$auto_usage" ;;
+esac
 
 auto_environment
 data_base=$NZGD_MAP_BASE
-if [[ $1 == slack-address ]]; then
+if [[ $auto_command == slack-address ]]; then
     auto_slack_address
 fi
-auto_settings
+# status says what it can where the settings of the bot are not there.
+[[ $auto_command == status ]] || auto_settings
 data_image=$NZGD_MAP_IMAGE_ID
 data_docker=(sudo -u nzgd_map /usr/bin/docker --host unix:///run/user/1010/docker.sock)
 source "$auto_release/data-lib.sh"
 auto_state=$data_base/auto-update-state
+
+case $auto_command in
+    status) auto_status ;;
+    on) auto_on ;;
+    off) auto_off ;;
+    resume) auto_resume ;;
+esac
 
 auto_lock
 auto_post_all || true
