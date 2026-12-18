@@ -98,6 +98,14 @@ def done(release: str, version: str, build: str) -> str:
     return f"done: release {release} serves {version} (build {build})"
 
 
+def off_now(previous: str) -> str:
+    """What a rollback says where it switched automatic updates off."""
+    return (
+        "Automatic updates are off now, and their units are removed: "
+        f"release {previous} has none."
+    )
+
+
 def off(base: Path) -> str:
     return f"Automatic updates are off; to switch them on: sudo {base}/auto-update on"
 
@@ -1546,6 +1554,34 @@ def test_units_that_cannot_be_installed_do_not_fail_the_install(
         assert reloads == 2
 
 
+def test_a_link_that_cannot_be_made_installs_no_units(tmp_path: Path):
+    # Release FIRST has automatic updates; the link to SECOND's command cannot
+    # be made (a folder with a file in it where its new name is made), so the
+    # link to FIRST's stays. Neither the check of the units nor the hint may
+    # then pass for SECOND's.
+    mantle = make(tmp_path, "first")
+    mantle.timer_unit.write_text(mantle.timer_unit.read_text() + "# older\n")
+    (mantle.base / ".auto-update.new").mkdir()
+    (mantle.base / ".auto-update.new" / "kept").write_text("x\n")
+    units = auto_units(mantle)
+    run = mantle.install("--update", timer_enabled=True)
+    assert run.returncode == 0, run.output
+    assert run.last == done(SECOND, OLD, OLD_BUILD)
+    line = (
+        f"{mantle.base}/auto-update could not be made a link to this release's "
+        "auto-update.sh."
+    )
+    assert run.lines.count(line) == 1
+    # The line of the failure stands in the place of the one that says on or off.
+    assert not [line for line in run.lines if line.startswith("Automatic updates")]
+    assert command_of(mantle) == f"releases/{FIRST}/auto-update.sh"
+    assert auto_units(mantle) == units
+    assert [call[1:] for call in run.calls("systemd-analyze")] == [
+        [str(mantle.base / "releases" / SECOND / "nzgd_map.service")]
+    ]
+    assert run.state["timer_enabled"] and not timer_calls(run)
+
+
 def test_an_install_that_fails_leaves_automatic_updates_as_they_were(tmp_path: Path):
     mantle = make(tmp_path, "first")
     mantle.timer_unit.write_text(mantle.timer_unit.read_text() + "# older\n")
@@ -1618,6 +1654,7 @@ def test_a_rollback_to_a_release_with_automatic_updates_links_its_command(
     run = mantle.rollback(SECOND, timer_enabled=True)
     assert run.returncode == 0, run.output
     assert run.lines[-2:] == [RETAINED, f"done: release {FIRST} serves again"]
+    assert off_now(FIRST) not in run.lines
     assert command_of(mantle) == f"releases/{FIRST}/auto-update.sh"
     linked = position(
         run, lambda call: call[0] == "ln" and call[-1].endswith(".auto-update.new")
@@ -1647,7 +1684,14 @@ def test_a_rollback_to_a_release_without_automatic_updates_switches_them_off(
     mantle.record("rm")
     run = mantle.rollback(release, timer_enabled=True)
     assert run.returncode == 0, run.output
-    assert run.lines[-2:] == [RETAINED, f"done: release {previous} serves again"]
+    # Said, on standard output, once the units and the link are gone; no
+    # message goes to Slack: the rollback does not call auto-update.
+    assert run.lines[-3:] == [
+        off_now(previous),
+        RETAINED,
+        f"done: release {previous} serves again",
+    ]
+    assert run.state["posted"] == [] and not run.calls("setpriv")
     assert not run.state["timer_enabled"]
     link = mantle.base / "auto-update"
     for path in [mantle.service_unit, mantle.timer_unit, link]:
@@ -1684,8 +1728,9 @@ def test_a_rollback_that_finds_the_previous_release_up_switches_the_timer_off(
     # Release FIRST comes up by itself; the rollback, given again, finds it up.
     mantle.execute([str(mantle.bin / "systemctl"), "start", "nzgd_map.service"])
     run = mantle.rollback(SECOND)
-    assert run.lines[-2:] == [
-        f"Release {FIRST} serves already; nothing was changed.",
+    assert run.lines[-3:] == [
+        off_now(FIRST),
+        f"Release {FIRST} serves already; only automatic updates were switched off.",
         f"done: release {FIRST} serves again",
     ]
     assert not run.state["timer_enabled"]
@@ -1694,7 +1739,11 @@ def test_a_rollback_that_finds_the_previous_release_up_switches_the_timer_off(
     # Given once more, there is nothing left to switch off.
     calls = len(mantle.state()["calls"])
     run = mantle.rollback(SECOND)
-    assert run.last == f"done: release {FIRST} serves again"
+    assert run.lines[-2:] == [
+        f"Release {FIRST} serves already; nothing was changed.",
+        f"done: release {FIRST} serves again",
+    ]
+    assert off_now(FIRST) not in run.lines
     for call in run.state["calls"][calls:]:
         assert call[:1] != ["systemctl"] or call[1:] in [
             ["show", "nzgd_map.service", "-p", "DropInPaths", "--value"],

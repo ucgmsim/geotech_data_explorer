@@ -18,10 +18,14 @@
 # Once the previous release serves, automatic updates go with it: where it
 # has an auto-update.sh on this base, the app's auto-update command is its
 # own; where it has none, the timer is switched off, and its units and the
-# command are removed (the state of automatic updates and the secret stay).
+# command are removed (the state of automatic updates and the secret stay),
+# and it says so in one line. No message goes to Slack: the rollback calls
+# no auto-update, so that it never depends on it, nor on Slack.
 #
-# Given again, it changes nothing that is done already: where the previous
-# release serves already, on the data asked for, it touches nothing at all.
+# Given again, it does not touch the site where the previous release serves
+# already, on the data asked for. It only makes the app's commands those of
+# that release again, and switches automatic updates off where that release
+# has none and they are still there; its line says which of the two it did.
 #
 # Its last line says what happened: "done:", "refused:" (the site was not
 # touched) or "failed:". docker/mantle/README.md says what to do about each.
@@ -35,6 +39,7 @@ rollback_unit=/etc/systemd/system/nzgd_map.service
 rollback_auto_service=/etc/systemd/system/nzgd_map-auto-update.service
 rollback_auto_timer=/etc/systemd/system/nzgd_map-auto-update.timer
 rollback_last=""  # the line the script ends with
+rollback_auto_off=0  # 1 where automatic updates were switched off here
 data_docker=(sudo -u nzgd_map /usr/bin/docker --host unix:///run/user/1010/docker.sock)
 data_reader=()  # root reads the source: never a command named in the environment
 data_incoming=""
@@ -65,28 +70,47 @@ rollback_failed() {
 # auto-update that it does not know: the timer is switched off first, then
 # its units are removed and systemd reloads them, and the command goes last.
 # Each step that fails says so in one line; the rollback is done all the same.
+# Where it switched the timer off, or removed a unit or the command, it sets
+# rollback_auto_off; where every step of that worked, it says so in one line.
 rollback_auto_update() {
-    local unit removed=0
-    if [[ -z $rollback_update_data \
-        || ! -f $NZGD_MAP_BASE/releases/$rollback_update_data/auto-update.sh ]]; then
-        if [[ -e $rollback_auto_timer ]]; then
-            systemctl disable --now nzgd_map-auto-update.timer \
-                || echo "nzgd_map-auto-update.timer could not be switched off." >&2
-        fi
-        for unit in "$rollback_auto_timer" "$rollback_auto_service"; do
-            [[ -e $unit || -L $unit ]] || continue
-            if rm -f -- "$unit"; then
-                removed=1
-            else
-                echo "$unit could not be removed." >&2
-            fi
-        done
-        if (( removed )) && ! systemctl daemon-reload; then
-            echo "systemctl daemon-reload failed after the units of automatic updates were removed." >&2
+    local unit removed=0 whole=1 command=$NZGD_MAP_BASE/auto-update
+    if [[ -n $rollback_update_data \
+        && -f $NZGD_MAP_BASE/releases/$rollback_update_data/auto-update.sh ]]; then
+        data_link_command auto-update "$rollback_update_data" \
+            || echo "$command could not be changed." >&2
+        return 0
+    fi
+    if [[ -e $rollback_auto_timer ]]; then
+        rollback_auto_off=1
+        if ! systemctl disable --now nzgd_map-auto-update.timer; then
+            echo "nzgd_map-auto-update.timer could not be switched off." >&2
+            whole=0
         fi
     fi
-    data_link_command auto-update "$rollback_update_data" \
-        || echo "$NZGD_MAP_BASE/auto-update could not be changed." >&2
+    for unit in "$rollback_auto_timer" "$rollback_auto_service"; do
+        [[ -e $unit || -L $unit ]] || continue
+        rollback_auto_off=1
+        if rm -f -- "$unit"; then
+            removed=1
+        else
+            echo "$unit could not be removed." >&2
+            whole=0
+        fi
+    done
+    if (( removed )) && ! systemctl daemon-reload; then
+        echo "systemctl daemon-reload failed after the units of automatic updates were removed." >&2
+        whole=0
+    fi
+    if [[ -e $command || -L $command ]]; then
+        rollback_auto_off=1
+        if ! data_link_command auto-update ""; then
+            echo "$command could not be changed." >&2
+            whole=0
+        fi
+    fi
+    if (( rollback_auto_off && whole )); then
+        echo "Automatic updates are off now, and their units are removed: release $NZGD_MAP_PREVIOUS_RELEASE_ID has none."
+    fi
 }
 
 # Runs whenever the script ends, however it ends.
@@ -191,7 +215,11 @@ if [[ $rollback_runs == previous && ( $rollback_with_data == 0 || $rollback_vers
     data_link_update "$rollback_update_data" \
         || echo "$NZGD_MAP_BASE/update-data could not be changed." >&2
     rollback_auto_update
-    echo "Release $NZGD_MAP_PREVIOUS_RELEASE_ID serves already; nothing was changed."
+    if (( rollback_auto_off )); then
+        echo "Release $NZGD_MAP_PREVIOUS_RELEASE_ID serves already; only automatic updates were switched off."
+    else
+        echo "Release $NZGD_MAP_PREVIOUS_RELEASE_ID serves already; nothing was changed."
+    fi
     rollback_last="done: release $NZGD_MAP_PREVIOUS_RELEASE_ID serves again"
     exit 0
 fi

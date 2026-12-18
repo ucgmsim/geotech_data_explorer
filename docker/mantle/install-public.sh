@@ -19,7 +19,8 @@
 # not come up, the unit and the data's links are put back as they were, and
 # the previous release is started again. Once the new release serves, the
 # app's auto-update command is made its own, and the units of automatic
-# updates are installed where they differ; the timer is left on or off.
+# updates are installed where they differ (not where that command could not
+# be made); the timer is left on or off.
 #
 # Its last line says what happened: "done:", "refused:" (the site was not
 # touched) or "failed:" (the site was touched, and put back where it could
@@ -190,8 +191,14 @@ install_auto_update() {
     local target installed=0 whole=1
     install -d -o root -g root -m 755 -- "$NZGD_MAP_BASE/auto-update-state" \
         || echo "$NZGD_MAP_BASE/auto-update-state could not be made." >&2
-    data_link_command auto-update "$NZGD_MAP_RELEASE_ID" \
-        || echo "$NZGD_MAP_BASE/auto-update could not be made a link to this release's auto-update.sh." >&2
+    # Where the link could not be made, it names the previous release's
+    # command, or none: the check of the units would pass on that, and the
+    # hint would name it. The units are not whole then: none is installed,
+    # and this line stands in the place of the one that says on or off.
+    if ! data_link_command auto-update "$NZGD_MAP_RELEASE_ID"; then
+        echo "$NZGD_MAP_BASE/auto-update could not be made a link to this release's auto-update.sh." >&2
+        return 0
+    fi
     if ! systemd-analyze verify "$install_release/nzgd_map-auto-update.service" \
         "$install_release/nzgd_map-auto-update.timer"; then
         echo "systemd-analyze refused the units of automatic updates; they were not installed." >&2
