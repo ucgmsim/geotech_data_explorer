@@ -13,6 +13,7 @@ import json
 import os
 import shutil
 import signal
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -955,3 +956,67 @@ def test_the_address_is_set_only_with_sudo_on_mantle(site: Site, who: dict[str, 
     run = site.run("slack-address", input=ADDRESS + "\n", **who)
     assert run.last == "refused: run this with sudo on Mantle"
     assert not (site.base / "secret").exists()
+
+
+# --------------------------------------- signals and the posting (fix round 1)
+
+
+def test_a_posting_at_the_start_does_not_ignore_signals_for_update_data(site: Site):
+    site.set_address()
+    site.write("untold", "Website: an earlier message.\n")
+    process = site.start("run", block={"restart": [1]})
+    site.wait_until_blocked("restart", process)
+    os.killpg(process.pid, signal.SIGTERM)
+    site.release_block("restart")
+    run = site.finish(process)
+    assert run.state["posted"] == [(ADDRESS, "Website: an earlier message.")]
+    # update-data heard it, and put the site back on the earlier data (it
+    # goes on after the run, which a signal ended at once).
+    deadline = time.monotonic() + 20
+    while site.state()["restarts"][-1:] != [OLD]:
+        assert time.monotonic() < deadline, "update-data did not put the site back"
+        time.sleep(0.01)
+    time.sleep(0.3)
+    assert run.last == "failed: interrupted"
+    assert run.returncode == 128 + signal.SIGTERM
+    assert site.links() == {"current": OLD, "previous": EARLIER}
+    assert site.state()["restarts"][-1] == OLD
+
+
+def test_a_signal_in_the_posting_at_the_end_cuts_nothing_short(site: Site):
+    site.set_address()
+    site.write(
+        "could-not-work",
+        "count=23\nsince=2027-01-14T08:00:00Z\nreason=the site is not healthy\n",
+    )
+    process = site.start("run", health="unhealthy", block={"slack": [1]})
+    site.wait_until_blocked("slack", process)
+    site.interrupt(process, "SIGTERM", whom="the script")
+    site.release_block("slack")
+    run = site.finish(process)
+    assert run.returncode == 0, run.output
+    assert run.last == "done: nothing this hour: the site is not healthy"
+    assert run.state["posted"] == [
+        (ADDRESS, message("no_work", "the site is not healthy"))
+    ]
+    assert site.file("untold") is None
+
+
+def test_a_line_that_slack_took_is_gone_even_if_the_run_is_killed_after(site: Site):
+    site.set_address()
+    site.write("untold", "Website: one.\nWebsite: two.\n")
+    process = site.start("run", block={"slack": [2]})
+    site.wait_until_blocked("slack", process, number=2)
+    assert site.untold() == ["Website: two."]
+    os.killpg(process.pid, signal.SIGKILL)
+    process.communicate()
+    assert site.untold() == ["Website: two."]
+
+
+def test_a_call_of_the_posting_that_is_not_the_expected_one_does_not_run(site: Site):
+    call = [str(site.bin / "setpriv"), *as_nobody(), "python3", "-I"]
+    # The stand-in refuses it (a result that notes it as unexpected), and so
+    # never runs the real posting, which would reach Slack.
+    with pytest.raises(AssertionError, match="slack_post.py"):
+        site.execute([*call, str(site.release / "slack_post.py"), ADDRESS])
+    assert site.state()["posted"] == []

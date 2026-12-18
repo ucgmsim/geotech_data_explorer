@@ -435,8 +435,11 @@ def setpriv(state, args):
         unexpected()
     group, command = args[3], args[6:]
     change(lambda state: state["groups_asked"].append(group))
-    if len(command) == 3 and command[:2] == ["python3", "-I"] \
-            and os.path.basename(command[2]) == "slack_post.py":
+    if any(os.path.basename(given) == "slack_post.py" for given in command):
+        # Only the one expected call; anything else must never reach Slack.
+        if not (len(command) == 3 and command[:2] == ["python3", "-I"]
+                and os.path.basename(command[2]) == "slack_post.py"):
+            unexpected()
         post(state, group)
         return
     unreadable = {os.path.realpath(path) for path in state["unreadable"]}
@@ -452,6 +455,7 @@ def post(state, group):
     # The posting of one message, which is not run: Slack is not reached.
     if group != "nogroup":
         unexpected()
+    wait_if_asked("slack")
     address, _, text = sys.stdin.read().partition("\\n")
     if state["slack"] == "down":
         print("Slack did not take the message (HTTP status 503).", file=sys.stderr)

@@ -66,6 +66,8 @@ auto_end() {  # LINE [STATUS]
 # output where it is "done:", else to standard error, as update-data does.
 auto_exit() {
     local status=$?
+    # A signal now must not cut the posting, or the last line, short.
+    trap '' INT TERM HUP
     set +e
     [[ -z $auto_temp ]] || rm -f -- "$auto_temp"
     # The messages that wait, once more, now that the files of this run are
@@ -230,6 +232,9 @@ auto_tell() {  # KIND [NEW] [OLD]
 # Signals are ignored while a stop, or the end of an update, is written and
 # told: a signal between the note and its message would leave a stop that
 # nobody hears of. The run ends at once after, so they are not heeded again.
+# Only where the run ends at once: an ignored signal is inherited by update-data
+# and by every command after it, and cannot be trapped again there. The end of
+# the run (auto_exit) ignores them too, for the same reason.
 auto_ignore_signals() {
     trap '' INT TERM HUP
 }
@@ -279,15 +284,14 @@ auto_post_all() {
     while (( sent < total )); do
         auto_post "${waiting[sent]}" || break
         sent=$((sent + 1))
-    done
-    if (( sent > 0 )); then
-        auto_ignore_signals
+        # At once, so that a kill after a line that Slack took does not post
+        # it again (the rename of auto_write is one step).
         if (( sent == total )); then
             rm -f -- "$auto_state/untold"
         else
             auto_write untold "${waiting[@]:sent}" || true
         fi
-    fi
+    done
     if (( sent < total )); then
         echo "A message waits for Slack: $auto_why"
     fi
