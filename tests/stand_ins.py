@@ -4,7 +4,10 @@ The scripts run from copies under ``tmp_path``. Their ``PATH`` holds only the
 stand-ins below and links to harmless real commands, so that a command without
 a stand-in fails as "not found" and never reaches this computer's systemd or
 Docker. The stand-ins keep their state in one file (in ``marshal``'s form,
-which a stand-in reads faster than JSON):
+which a stand-in reads faster than JSON). Each change of it, by a stand-in or
+by the test, is made under the lock ``state.lock`` and written whole under
+another name that is renamed over it: the test reads it without the lock, while
+the stand-ins of a script that goes on in the background may change it.
 
 - systemd starts the release whose unit was installed at the last
   ``daemon-reload``; a release of the new kind serves the folder that
@@ -40,6 +43,7 @@ which a stand-in reads faster than JSON):
   ``bot_status`` is ``deaf``, it ignores TERM and answers nothing for 30 seconds.
 """
 
+import fcntl
 import marshal
 import os
 import shutil
@@ -149,13 +153,17 @@ args = sys.argv[1:]
 
 def change(update):
     # Two runs can call stand-ins at once: one change of the state at a time.
+    # The new state is written whole under another name, and renamed over the
+    # old: the test reads the state without the lock, and must never find a
+    # file that is empty or half written.
     with open(f"{STATE}.lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         with open(STATE, "rb") as stream:
             state = marshal.load(stream)
         result = update(state)
-        with open(STATE, "wb") as stream:
+        with open(f"{STATE}.new", "wb") as stream:
             marshal.dump(state, stream)
+        os.replace(f"{STATE}.new", STATE)
     return result
 
 
@@ -900,11 +908,18 @@ class Machine:
         self.set(pass_through={**state["pass_through"], name: found})
 
     def set(self, **options: object) -> None:
-        state = marshal.loads(self.state_path.read_bytes())
-        state.update(options)
-        self.state_path.write_bytes(marshal.dumps(state))
+        """Change the state as a stand-in does: under its lock, so that no
+        change of a stand-in at the same time is lost, and written whole."""
+        with open(f"{self.state_path}.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            state = marshal.loads(self.state_path.read_bytes())
+            state.update(options)
+            new = self.state_path.with_name(f"{self.state_path.name}.new")
+            new.write_bytes(marshal.dumps(state))
+            os.replace(new, self.state_path)
 
     def state(self) -> dict:
+        # No lock: every change renames a whole state over the file.
         return marshal.loads(self.state_path.read_bytes())
 
     def environment(self, extra: dict[str, str] | None = None) -> dict[str, str]:
