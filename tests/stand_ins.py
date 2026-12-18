@@ -21,8 +21,8 @@ which a stand-in reads faster than JSON):
 - ``setpriv`` does not run ``python3 -I .../slack_post.py``: it reads the
   address and the text from standard input, notes the pair as ``posted`` where
   the state's ``slack`` is ``ok`` (as Slack taking it), checks that the group
-  was ``nogroup``, and answers ``down`` with status 1 and the line that the
-  real script writes;
+  was ``nogroup``, and answers ``down`` with status 1 and a line that the
+  real script writes (the state's ``slack_said``);
 - ``setpriv`` takes ``--reset-env`` directly before ``--`` only, notes the
   command that was given it (``reset_env``), and then runs it with no
   variable but ``PATH``, ``NZGD_UPDATE_TEST_STATE`` and ``NZGD_TEST_RAN_AS``;
@@ -483,7 +483,7 @@ def post(state, group):
     wait_if_asked("slack")
     address, _, text = sys.stdin.read().partition("\\n")
     if state["slack"] == "down":
-        print("Slack did not take the message (HTTP status 503).", file=sys.stderr)
+        print(state["slack_said"], file=sys.stderr)
         sys.exit(1)
     change(lambda state: state["posted"].append((address, text.removesuffix("\\n"))))
 
@@ -861,6 +861,7 @@ class Machine:
                     "gex_ran": [],
                     "posted": [],
                     "slack": "ok",
+                    "slack_said": "Slack did not take the message (HTTP status 503).",
                     "unit": "",
                     "loaded_unit": None,
                     "base": "",

@@ -7,13 +7,17 @@ stand-in that answers from the state's ``bot_status``. ``bash`` records its
 calls, so that each run of the release's ``update-data.sh`` is seen.
 """
 
+import contextlib
 import fcntl
 import hashlib
+import importlib.util
+import io
 import json
 import os
 import shutil
 import signal
 import time
+import urllib.error
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -836,6 +840,46 @@ def test_a_refusal_while_the_site_does_not_come_back_is_down(site: Site):
     assert_stopped(site, run, "down")
 
 
+def test_a_try_that_left_the_site_on_the_new_version_is_cut_short(site: Site):
+    # update-data could not put the links back: data/current names the new
+    # version, whatever update-data's last line says. What the site serves
+    # is not known, as after a kill: the stop is that of an update cut short.
+    process = site.start("run", block={"restart": [1]})
+    site.wait_until_blocked("restart", process)
+    assert site.links()["current"] == NEW
+    site.set(start_faults=["fail"])
+    site.data.chmod(0o555)
+    try:
+        site.release_block("restart")
+        run = site.finish(process)
+    finally:
+        site.data.chmod(0o755)
+    assert (
+        f"failed: the site did not come up on {NEW}, and not on {OLD} either: "
+        "look at nzgd_map.service"
+    ) in run.lines
+    assert site.links()["current"] == NEW
+    assert run.returncode == 1
+    assert run.last == STOPPED + WORDS["cut"]
+    assert site.file("STOPPED") == note(site, "cut", before=NEW)
+    assert site.untold() == [message("cut")]
+    assert site.file("trying") is None
+
+
+def test_a_stop_whose_message_could_not_be_kept_is_told_at_the_next_run(site: Site):
+    # untold cannot be written (a folder in its place): the stop is noted, and
+    # its message is not. trying stays, so that the next run tells the team.
+    site.make_upload(curated_schema_version=2)
+    (site.state_folder / "untold").mkdir(parents=True)
+    run = site.run("run", check="real")
+    assert run.returncode == 1
+    assert run.last == "failed: a step failed (see the lines above)"
+    assert site.file("STOPPED") == note(site, "refused")
+    assert site.file("trying") == f"{NEW}\n"
+    (site.state_folder / "untold").rmdir()
+    assert_stopped(site, site.run("run", check="real"), "cut")
+
+
 def test_the_data_before_is_that_which_the_site_serves_after_the_try(site: Site):
     # A person's own update ended after step 3 and before update-data held the
     # data's lock: it took the site's data then, and so does the note.
@@ -904,6 +948,42 @@ def test_messages_keep_their_order_and_at_most_twenty_wait(site: Site):
     run = site.run("run", slack="ok", now=NOW + 7200)
     assert [text for _, text in run.state["posted"]] == kept
     assert site.file("untold") is None
+
+
+def network_words() -> str:
+    """What slack_post.py writes where it cannot reach Slack at all."""
+    path = MANTLE / "slack_post.py"
+    spec = importlib.util.spec_from_file_location("slack_post", path)
+    assert spec and spec.loader
+    slack_post = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(slack_post)
+
+    class Unreachable:
+        def open(self, request: object, *, timeout: float) -> object:
+            raise urllib.error.URLError("no route to the host")
+
+    said = io.StringIO()
+    with contextlib.redirect_stderr(said):
+        status = slack_post.main(
+            io.StringIO(f"{ADDRESS}\nWebsite: a message.\n"),
+            Unreachable(),
+            lambda seconds: None,
+        )
+    assert status == 1
+    return said.getvalue().removesuffix("\n")
+
+
+def test_a_network_error_of_slack_is_said_in_the_words_of_slack_post(site: Site):
+    said = network_words()
+    assert said == "Slack did not take the message (a network error, URLError)."
+    site.set_address()
+    run = site.run("run", slack="down", slack_said=said)
+    assert run.last == DONE
+    assert f"{WAITS}{said}" in run.lines
+    site.install_timer()
+    run = site.run("on", slack="down", slack_said=said)
+    assert f"Slack said: {said}" in run.lines
+    assert ADDRESS not in run.output
 
 
 def test_without_an_address_the_run_is_the_same(site: Site):
@@ -1759,6 +1839,23 @@ def test_resume_after_a_rehearsal_of_a_dealt_with_version_awaits_the_next(site: 
         "and the next version is awaited"
     )
     assert site.file("seen") == f"{NEW}\n" and site.file("STOPPED") is None
+
+
+def test_a_command_that_comes_back_does_not_go_on_into_a_run(site: Site):
+    # As if status had lost its last line: the script must not fall through
+    # into a run, which would put a version on.
+    script = site.release / "auto-update.sh"
+    end = '    auto_end "done: $auto_first" 0\n'
+    text = script.read_text()
+    assert text.count(end) == 1
+    script.write_text(text.replace(end, "    return 0\n"))
+    run = site.run("status")
+    assert run.returncode != 0
+    assert run.last == (
+        "refused: a step failed (see the lines above); nothing was changed"
+    )
+    assert site.updates() == [] and len(run.state["gex_ran"]) == 1
+    assert not site.state_folder.exists()
 
 
 def test_the_messages_of_on_and_off_come_from_the_one_place(site: Site):

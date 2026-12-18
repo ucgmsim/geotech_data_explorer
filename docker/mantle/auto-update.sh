@@ -82,7 +82,7 @@ auto_hours_reason=""   # and why
 auto_run_at=""         # from last-run: when the last run ended
 auto_run_ended=""      # and the first word of its last line
 auto_reason_form="^[A-Za-z0-9 .,()'_-]{1,120}\$"
-auto_said_form='^[A-Za-z0-9 .()_-]{1,120}$'
+auto_said_form='^[A-Za-z0-9 .,()_-]{1,120}$'  # no address: no : and no /
 auto_address_form='^https://hooks\.slack\.com/services/[A-Za-z0-9/]+$'
 data_base=""           # the app's base folder, once the settings are read
 data_reader=()         # root reads no source here; never from the environment
@@ -411,8 +411,10 @@ auto_stop_words() {  # KIND
 
 # Stop: from now on runs do nothing until a person has looked. The note says
 # when, what happened (KIND), which version, what the site served before,
-# where the detail is and how to go on; trying goes, as the note says all it
-# said. Then the team is told.
+# where the detail is and how to go on. Then the team is told, and only then
+# does trying go (the note says all it said): a run that is cut short between
+# the note and the message leaves trying, and the next run stops as cut short
+# and tells the team, a week before a reminder would.
 auto_stop() {  # KIND [VERSION]
     local kind=$1 version=${2:-} at rehearsal=()
     auto_changed=1  # a failure from here on is not "nothing was changed"
@@ -424,8 +426,8 @@ auto_stop() {  # KIND [VERSION]
     auto_write STOPPED "at=$at" "kind=$kind" "version=$version" "before=$auto_served" \
         "detail=journalctl -u nzgd_map-auto-update.service" \
         "go_on=sudo $data_base/auto-update resume" "${rehearsal[@]}" "reminded=$(date +%s)"
-    rm -f -- "$auto_state/trying"
     auto_tell "$kind" "$version" "$auto_served"
+    rm -f -- "$auto_state/trying"
     auto_end "failed: automatic updates are stopped: $(auto_stop_words "$kind")"
 }
 
@@ -755,6 +757,12 @@ auto_put_on() {
     # which can be later than step 3: what data/current names now is the data
     # that it left the site on, or put it back on.
     auto_current
+    # Where that is the new version, update-data was killed after the switch,
+    # or could not put the links back: what the site serves is not known, as
+    # after a kill, whatever update-data's last line says.
+    if [[ $auto_served == "$auto_name" ]]; then
+        auto_stop cut "$auto_name"
+    fi
     # update-data leaves or puts the site on the data before; where the site
     # does not serve it, systemd may still bring it up: that is waited for.
     if [[ $last == refused:* ]] && data_serves "$auto_before" 20 >/dev/null; then
@@ -983,6 +991,17 @@ auto_resume() {
 
 # ---------------------------------------------------------------- the run
 
+# A run: steps 0 to 8, in order. Each run ends in one of them.
+auto_run() {
+    auto_lock
+    auto_post_all || true
+    auto_check_trying
+    auto_check_stopped
+    auto_look
+    auto_decide
+    auto_put_on
+}
+
 [[ $(id -u) == 0 && $(hostname -s) == mantle ]] || auto_end "refused: run this with sudo on Mantle"
 auto_command=${1:-}
 case "$#:$auto_command:${2:-}" in
@@ -1010,12 +1029,10 @@ case $auto_command in
     on) auto_on ;;
     off) auto_off ;;
     resume) auto_resume ;;
+    run) auto_run ;;
 esac
-
-auto_lock
-auto_post_all || true
-auto_check_trying
-auto_check_stopped
-auto_look
-auto_decide
-auto_put_on
+# Each command ends the script in its own function (auto_end, or a stop). One
+# that came back here is a fault of this script: it ends as a step that
+# failed, never as another command.
+echo "auto-update.sh: the command $auto_command came back without its last line." >&2
+exit 70
