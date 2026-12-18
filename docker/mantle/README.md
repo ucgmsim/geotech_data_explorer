@@ -161,6 +161,11 @@ When all is well, it ends:
 done: the site serves VERSION (build BUILD); before it served BEFORE
 ```
 
+To see that the way back works, give `update-data --rehearse-failure FOLDER`.
+It does everything as above up to the check that the site serves the new
+version, then puts the site back on the old one. It ends
+`failed: a rehearsal: the site was taken to VERSION and put back; it serves BEFORE again`.
+
 Above that line it may list older versions that are no longer used (see
 [section 7](#7-what-may-be-removed-by-hand)).
 
@@ -188,14 +193,15 @@ forward again: the two versions change places.
 | --- | --- |
 | `failed: the site did not come up on VERSION, and not on BEFORE either: look at nzgd_map.service`<br>`failed: interrupted, and the site did not come up on BEFORE: look at nzgd_map.service` | **The site is down.** Check that `data/current` names BEFORE again ([section 1](#1-what-runs-where)); if not, point it there as [section 6](#6-when-the-site-is-down-or-looks-wrong) says. systemd tries to start the site again 15 seconds after each failed start. Read the journal that the script printed, and mend the cause ([section 6](#6-when-the-site-is-down-or-looks-wrong) says what usually helps). The site then comes up by itself; `curl -s http://localhost:7777/nzgd/health` answers once it is up. Then give the same command again: the copy of VERSION was kept, and is used as it is. |
 | `failed: the site did not come up on VERSION; it serves BEFORE again` | The site is up, on the data it had. VERSION passed every check, but the site did not come up on it; the journal above the line says why. Give the command once more. If it ends the same, the site stays on BEFORE: ask somebody who knows Docker to read the journal. |
+| `failed: a rehearsal: the site was taken to VERSION and put back; it serves BEFORE again` | As asked by `--rehearse-failure`: the site is on the data it had. |
 | `failed: interrupted; the site serves BEFORE again`<br>`refused: interrupted; nothing was changed` | The site is as it was. Give the command again. |
 | `refused: another update of the data is running` | Another `update-data`, install or rollback is running, perhaps in another terminal. Wait until it ends, then give the command again. |
 | `refused: run this with sudo on Mantle` | Give it with `sudo`, on Mantle. |
-| `refused: give the folder that holds the three databases, or --back` | Give one folder, or `--back`, and nothing else. |
+| `refused: give the folder that holds the three databases, or --back` | Give one folder, or `--back`, and nothing else (`--rehearse-failure` goes before a folder). |
 | `refused: FOLDER does not hold curated.db, site_context.db and vs30_estimates.db` | FOLDER is not there, or one of the three files is not in it. Give the folder that holds them: the bot's `upload/VERSION/`, or a build's `databases/`. |
 | `refused: FOLDER is already inside the app's data folder` | Give the folder that the version came from, outside `data/`. (The folder of a version, `data/VERSION`, may be given: it is used as it is.) |
 | `refused: the build id of FOLDER cannot be used as a folder name` | The build id in `curated.db` cannot be read (the line above says so), or holds characters other than letters, digits and `. _ + -`. These databases are damaged, or were not made as `geotech_extract` makes them: use a version that the bot made. |
-| `refused: the site serves VERSION already` | Nothing to do. |
+| `refused: the site serves VERSION already` | Nothing to do. (This and the two other "not now" refusals, another update running and a release that does not run, end with status 75; every other refusal ends with status 1.) |
 | `refused: a data folder named VERSION is already here, with other data in it` | Another version of the same name is in `data/`. If a script listed it as no longer used, remove it ([section 7](#7-what-may-be-removed-by-hand)) and give the command again. Otherwise ask somebody who knows these scripts. |
 | `refused: FILE does not match SHA256SUMS.txt` | FILE in FOLDER is not the file that the bot wrote, or `SHA256SUMS.txt` has no line for it: the folder is damaged, or not finished. Take the version again from the group's storage, or wait until the bot has finished it. |
 | `refused: the copy of FOLDER is not whole` | The copy failed, or SQLite found a copy damaged; the lines above say which. If the drive is full (`df -h /mnt/new_data`), make room ([section 7](#7-what-may-be-removed-by-hand)). If SQLite found the files damaged, take the version again. |

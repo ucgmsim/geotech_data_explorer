@@ -54,6 +54,11 @@ INTERRUPTED_NOT_BACK = (
     f"failed: interrupted, and the site did not come up on {OLD}: "
     "look at nzgd_map.service"
 )
+NOT_NOW = 75
+REHEARSED = (
+    f"failed: a rehearsal: the site was taken to {NEW} and put back; "
+    f"it serves {OLD} again"
+)
 OLDER = "These older folders are no longer used and may be removed by hand:"
 
 
@@ -334,6 +339,7 @@ def test_a_release_that_does_not_run_is_refused(site: Site):
         f"refused: release {RELEASE_ID} is not the one that runs; "
         "use the update-data of the release that does"
     )
+    assert run.returncode == NOT_NOW
     assert not run.calls("systemctl") and not run.calls("sudo")
     assert not (site.data / ".lock").exists()
     assert not (site.data / NEW).exists()
@@ -394,7 +400,7 @@ def test_a_second_run_is_refused_while_one_works(site: Site):
     second = site.run(str(site.source))
 
     assert second.last == "refused: another update of the data is running"
-    assert second.returncode != 0
+    assert second.returncode == NOT_NOW
     assert (site.data / NEW).is_dir()  # the first run's copy is left alone
     site.release_block("check")
     run = site.finish(first)
@@ -436,6 +442,7 @@ def test_the_data_that_is_served_is_refused(site: Site, given: str):
         folder = site.base / given
     run = site.run(str(folder))
     assert run.last == f"refused: the site serves {OLD} already"
+    assert run.returncode == NOT_NOW
     assert_nothing_changed(site, run)
     assert not site.state()["checked"]
 
@@ -665,6 +672,30 @@ def test_a_check_that_cannot_run_is_refused(site: Site):
     assert_nothing_changed(site, run)
 
 
+def test_not_now_refusals_end_with_status_75(site: Site):
+    # The data that is served, given again.
+    run = site.run(str(site.base / "data" / OLD))
+    assert run.last == f"refused: the site serves {OLD} already"
+    assert run.returncode == NOT_NOW
+    assert_nothing_changed(site, run)
+    # A second run while one works.
+    first = site.start(str(site.source), block={"check": [1]})
+    site.wait_until_blocked("check", first)
+    second = site.run(str(site.source))
+    assert second.last == "refused: another update of the data is running"
+    assert second.returncode == NOT_NOW
+    site.release_block("check")
+    assert site.finish(first).last == DONE
+
+
+def test_other_refusals_keep_status_1(site: Site):
+    (site.source / "vs30_estimates.db").unlink()
+    run = site.run(str(site.source))
+    assert run.last.startswith("refused: ")
+    assert run.returncode == 1
+    assert_nothing_changed(site, run)
+
+
 # ------------------------------------------------- the site does not come up
 
 
@@ -726,6 +757,50 @@ def test_a_failed_return_is_not_called_a_success(site: Site):
     # The journal again, of the return this time, just before the last line.
     assert site.state()["journal_saw"] == [OLD, OLD]
     assert run.lines.count(JOURNAL) == 2 and run.lines[-2] == JOURNAL
+
+
+# ------------------------------------------------------ --rehearse-failure
+
+
+def test_a_rehearsed_failure_goes_to_the_new_data_and_comes_back(site: Site):
+    run = site.run("--rehearse-failure", str(site.source))
+    assert run.last == REHEARSED
+    assert run.returncode == 1
+    assert (
+        f"Rehearsal: the site came up on {NEW}; now acting as if it had not."
+        in run.lines
+    )
+    assert run.restarts() == 2
+    assert site.state()["restarts"] == [NEW, OLD]
+    assert site.links() == {"current": OLD, "previous": EARLIER}
+    assert not (site.data / NEW).exists()
+    assert site.state()["mount"] == str(site.data / OLD)
+    assert not any(line.startswith("done:") for line in run.lines)
+
+
+def test_a_rehearsal_that_really_fails_says_so(site: Site):
+    run = site.run("--rehearse-failure", str(site.source), every_start_fails=True)
+    assert run.last == NOT_BACK
+    assert run.returncode == 1
+    assert site.links() == {"current": OLD, "previous": EARLIER}
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["--rehearse-failure"],
+        ["--rehearse-failure", "--back"],
+        ["--back", "--rehearse-failure"],
+        ["--rehearse-failure", "--rehearse-failure", "SOURCE"],
+    ],
+)
+def test_a_rehearsal_needs_a_folder(site: Site, arguments: list[str]):
+    run = site.run(*[str(site.source) if a == "SOURCE" else a for a in arguments])
+    assert (
+        run.last == "refused: give the folder that holds the three databases, or --back"
+    )
+    assert run.returncode == 1
+    assert not run.calls("systemctl") and not run.calls("sudo")
 
 
 # ----------------------------------------------------------------- --back
