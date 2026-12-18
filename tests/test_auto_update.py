@@ -19,7 +19,17 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
-from stand_ins import EARLIER, FILES, NEW, NEW_BUILD, OLD, Run, make_version, tree
+from stand_ins import (
+    EARLIER,
+    FILES,
+    MANTLE,
+    NEW,
+    NEW_BUILD,
+    OLD,
+    Run,
+    make_version,
+    tree,
+)
 from test_update_data import RELEASE_ID
 from test_update_data import Site as UpdateDataSite
 
@@ -1493,10 +1503,12 @@ def test_the_bot_is_given_an_environment_of_its_own_and_nothing_else_is(site: Si
 
 
 def test_the_bot_leaves_a_child_that_holds_its_output_open(site: Site):
+    # The orphan holds the output open for a minute: only the reader's time
+    # limit (two seconds here) ends the wait before that.
     started = time.monotonic()
     run = site.run("run", bot_status="hang")
     assert_nothing_this_hour(site, run, UNREADABLE)
-    assert time.monotonic() - started < 30
+    assert time.monotonic() - started < 15
 
 
 def test_the_release_that_does_not_run_is_said_before_the_data_lock(site: Site):
@@ -1504,3 +1516,77 @@ def test_the_release_that_does_not_run_is_said_before_the_data_lock(site: Site):
     with held(site.data / ".lock"):
         run = site.run("run")
     assert_nothing_this_hour(site, run, "this release is not the one that runs")
+
+
+# ------------------------------------------------------------ fix round 1
+
+LOOK = "; look at the state with: sudo {base}/auto-update status"
+
+
+def test_an_interruption_of_off_after_the_switch_is_not_nothing_changed(site: Site):
+    site.install_timer(enabled=True)
+    site.set_address()
+    process = site.start("off", block={"slack": [1]})
+    site.wait_until_blocked("slack", process)
+    assert site.state()["timer_enabled"] is False
+    site.interrupt(process, "SIGINT", whom="the script")
+    site.release_block("slack")
+    run = site.finish(process)
+    assert run.returncode == 128 + signal.SIGINT
+    assert run.last == "failed: interrupted" + LOOK.format(base=site.base)
+
+
+def test_a_timer_that_fails_to_switch_on_is_not_nothing_changed(site: Site):
+    site.install_timer()
+    site.set_address()
+    run = site.run("on", timer_fails=True)
+    assert run.returncode == 1
+    assert run.last == (
+        "failed: a step failed (see the lines above)" + LOOK.format(base=site.base)
+    )
+    assert "Job for nzgd_map-auto-update.timer failed." in run.output
+
+
+def test_a_rehearsal_that_ends_down_is_not_called_a_rehearsal(site: Site):
+    run = site.run("run", "--rehearse-failure", every_start_fails=True)
+    assert_stopped(site, run, "down")
+    assert site.file("STOPPED") == note(site, "down")
+    assert "rehearsal=yes" not in site.file("STOPPED")
+    assert "(a rehearsal)" not in run.output
+    status = site.run("status")
+    assert "(a rehearsal)" not in status.output
+
+
+def test_a_rehearsal_where_the_site_really_fails_is_a_real_put_back(site: Site):
+    run = site.run("run", "--rehearse-failure", start_faults=["fail"])
+    assert_stopped(site, run, "put_back")
+    assert "rehearsal=yes" not in site.file("STOPPED")
+    assert site.untold() == [message("put_back")]
+
+
+def test_a_rehearsal_that_meets_a_cut_short_update_says_so_without_the_label(
+    site: Site,
+):
+    site.write("trying", f"{NEW}\n")
+    run = site.run("run", "--rehearse-failure")
+    assert_stopped(site, run, "cut")
+    assert "rehearsal=yes" not in site.file("STOPPED")
+    assert site.updates() == []
+
+
+def test_resume_after_a_rehearsal_of_a_dealt_with_version_awaits_the_next(site: Site):
+    site.write("seen", f"{NEW}\n")
+    assert_rehearsed(site, site.run("run", "--rehearse-failure"), seen=f"{NEW}\n")
+    run = site.run("resume")
+    assert run.returncode == 0, run.output
+    assert run.last == (
+        f"done: automatic updates go on; {NEW} was dealt with before, "
+        "and the next version is awaited"
+    )
+    assert site.file("seen") == f"{NEW}\n" and site.file("STOPPED") is None
+
+
+def test_the_messages_of_on_and_off_come_from_the_one_place(site: Site):
+    text = (MANTLE / "auto-update.sh").read_text()
+    assert 'auto_post "Website' not in text  # no literal message at a posting
+    assert text.count("switched on.") == 1 and text.count("switched off by") == 1

@@ -27,7 +27,8 @@ which a stand-in reads faster than JSON):
   command that was given it (``reset_env``), and then runs it with no
   variable but ``PATH``, ``NZGD_UPDATE_TEST_STATE`` and ``NZGD_TEST_RAN_AS``;
 - ``systemctl`` knows the timer ``nzgd_map-auto-update.timer`` (``timer_installed``,
-  ``timer_enabled``): ``is-enabled --quiet``, ``enable --now``, ``disable --now``;
+  ``timer_enabled``; ``timer_fails``: ``enable --now`` and ``disable --now``
+  switch and then fail): ``is-enabled --quiet``, ``enable --now``, ``disable --now``;
   where the state names its file (``timer_unit``), it is installed where that
   file is there;
 - ``systemd-analyze verify`` takes one unit file or more: it refuses a unit
@@ -508,7 +509,12 @@ def bot_status(state):
         # gex ends, but a child it left holds its output open for a while.
         if os.fork() == 0:
             os.dup2(os.open(os.devnull, os.O_WRONLY), 2)
-            time.sleep(6)
+            # It keeps the output open (and writes blanks into it) for a minute at
+            # most; it ends at once where the reader is gone, as a test ends.
+            end = time.monotonic() + 60
+            while time.monotonic() < end:
+                os.write(1, b" ")
+                time.sleep(0.2)
             os._exit(0)
         return
     if answer == "fail":
@@ -584,6 +590,10 @@ def timer(state, args):
     elif args in (["enable", "--now"], ["disable", "--now"]):
         on = args[0] == "enable"
         change(lambda state: state.update(timer_enabled=on))
+        if state["timer_fails"]:
+            # --now: the switch was made, and the start (or stop) failed.
+            print("Job for nzgd_map-auto-update.timer failed.", file=sys.stderr)
+            sys.exit(1)
     else:
         unexpected()
 
@@ -827,6 +837,7 @@ class Machine:
                     "owners": {},
                     "enabled": True,
                     "timer_installed": False,
+                    "timer_fails": False,
                     "timer_enabled": False,
                     "timer_unit": "",
                     "refused_units": [],

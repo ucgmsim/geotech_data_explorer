@@ -51,7 +51,10 @@ auto_usage="refused: give run, status, on, off, resume or slack-address"
 auto_link="<https://github.com/ucgmsim/geotech_data_explorer/blob/main/docker/mantle/README.md#9-automatic-updates|What to do>"
 auto_website=Website   # the first words of every message for the team
 auto_rehearse=0        # 1 for "run --rehearse-failure"
-auto_tried=0           # 1 once the run began to put a version on (or to stop)
+auto_changed=0         # 1 once something was changed that "refused:" would deny:
+                       # a run: trying written (or a stop begun); on, off, resume:
+                       # the timer's switch or a state file
+auto_rehearsed=0       # 1 where update-data ended with its rehearsed failure
 auto_first=""          # the first line that status said
 auto_command=""        # the command of the person: run, status, on, ...
 auto_option=""         # its option, where it has one
@@ -90,6 +93,14 @@ auto_end() {  # LINE [STATUS]
     exit "${2:-1}"
 }
 
+# What a "failed:" line adds where a command of a person (not a run) had begun
+# to change something: a run's own next run stops as cut short, and these do not.
+auto_look_at_state() {
+    case $auto_command in
+        on | off | resume) echo "; look at the state with: sudo $data_base/auto-update status" ;;
+    esac
+}
+
 # Runs whenever the run ends, however it ends. The last line goes to standard
 # output where it is "done:", else to standard error, as update-data does.
 auto_exit() {
@@ -105,8 +116,8 @@ auto_exit() {
         auto_post_all || true
     fi
     if [[ -z $auto_last ]]; then
-        if (( auto_tried )); then
-            auto_last="failed: a step failed (see the lines above)"
+        if (( auto_changed )); then
+            auto_last="failed: a step failed (see the lines above)$(auto_look_at_state)"
         else
             auto_last="refused: a step failed (see the lines above); nothing was changed"
         fi
@@ -126,8 +137,8 @@ auto_exit() {
 auto_interrupted() {  # STATUS
     trap '' INT TERM HUP
     auto_looked=0
-    if (( auto_tried )); then
-        auto_end "failed: interrupted" "$1"
+    if (( auto_changed )); then
+        auto_end "failed: interrupted$(auto_look_at_state)" "$1"
     fi
     auto_end "refused: interrupted; nothing was changed" "$1"
 }
@@ -236,13 +247,19 @@ auto_current() {
 
 # ----------------------------------------------------------------- telling
 
-# The message to the team about KIND, in one line. All messages are here. None
+# The message to the team about KIND, in one line. All messages are here (the
+# test message of on and the notice of off too). None
 # holds anything that the bot or a script gave but the name of a version, and
 # that only where it has the form of one.
 auto_message() {  # KIND [NEW] [OLD]
     local new old stopped="Automatic updates are stopped until a person has looked."
     new=$(auto_shown "${2:-}")
     old=$(auto_shown "${3:-}")
+    # Only the failure that update-data was asked to make is a rehearsal's.
+    local auto_website=$auto_website
+    if [[ $1 == put_back ]] && (( auto_rehearsed )); then
+        auto_website="Website (a rehearsal)"
+    fi
     case $1 in
         done) echo "$auto_website: now shows the data of $new (before: $old)." ;;
         refused) echo "$auto_website: could not take $new. Nothing was changed: it still shows $old. $stopped $auto_link" ;;
@@ -251,6 +268,8 @@ auto_message() {  # KIND [NEW] [OLD]
         cut) echo "$auto_website: an update to $new was cut short (a restart of the machine, or a kill). $stopped $auto_link" ;;
         named) echo "$auto_website: the bot names a version that cannot be used. Nothing was changed. $stopped $auto_link" ;;
         reminder) echo "$auto_website: automatic updates are still stopped, since ${2:-}. $auto_link" ;;
+        switched_on) echo "$auto_website: test message. Automatic data updates are being switched on." ;;
+        switched_off) echo "$auto_website: automatic data updates were switched off by a person." ;;
         no_work) echo "$auto_website: the updater could not do its work for 24 hours in a row (${2:-}). It keeps trying. $auto_link" ;;
     esac
 }
@@ -370,10 +389,10 @@ auto_stop_words() {  # KIND
 # said. Then the team is told.
 auto_stop() {  # KIND [VERSION]
     local kind=$1 version=${2:-} at rehearsal=()
-    auto_tried=1  # a failure from here on is not "nothing was changed"
+    auto_changed=1  # a failure from here on is not "nothing was changed"
     auto_ignore_signals
     at=$(auto_now)
-    if (( auto_rehearse )); then
+    if [[ $kind == put_back ]] && (( auto_rehearsed )); then
         rehearsal=("rehearsal=yes")
     fi
     auto_write STOPPED "at=$at" "kind=$kind" "version=$version" "before=$auto_served" \
@@ -658,9 +677,9 @@ auto_put_on() {
     if (( auto_rehearse )); then
         rehearsal=(--rehearse-failure)
     fi
-    auto_tried=1
+    auto_changed=1
     # Where trying cannot be written, nothing was changed.
-    auto_write trying "$auto_name" || { auto_tried=0; return 1; }
+    auto_write trying "$auto_name" || { auto_changed=0; return 1; }
     echo "Putting $auto_name on the site with update-data."
     while IFS= read -r line || [[ -n $line ]]; do
         printf '%s\n' "$line"
@@ -679,6 +698,9 @@ auto_put_on() {
     if (( status == 75 )); then  # "not now": nothing was changed
         rm -f -- "$auto_state/trying"
         auto_nothing_this_hour "another command held the data"
+    fi
+    if (( auto_rehearse )) && [[ $last == "failed: a rehearsal:"* ]]; then
+        auto_rehearsed=1
     fi
     # update-data took its own "before" only once it held the data's lock,
     # which can be later than step 3: what data/current names now is the data
@@ -825,14 +847,14 @@ auto_on() {
     local status=0
     auto_timer_installed \
         || auto_end "refused: the timer is not installed; install a release that has it"
-    auto_post "Website: test message. Automatic data updates are being switched on." \
-        || status=$?
+    auto_post "$(auto_message switched_on)" || status=$?
     if (( status == 2 )); then
         auto_end "refused: set the Slack address first: sudo $data_base/auto-update slack-address"
     elif (( status != 0 )); then
         echo "Slack said: $auto_why"
         auto_end "refused: Slack did not take the test message; automatic updates stay off"
     fi
+    auto_changed=1
     systemctl enable --now "$auto_timer"
     auto_end "done: automatic updates are on; the next look is within the hour" 0
 }
@@ -842,8 +864,9 @@ auto_on() {
 auto_off() {
     auto_timer_installed \
         || auto_end "refused: the timer is not installed; there is nothing to switch off"
+    auto_changed=1
     systemctl disable --now "$auto_timer"
-    if ! auto_post "Website: automatic data updates were switched off by a person."; then
+    if ! auto_post "$(auto_message switched_off)"; then
         echo "The team was not told: $auto_why"
     fi
     auto_end "done: automatic updates are off" 0
@@ -862,6 +885,7 @@ auto_resume() {
     if [[ $auto_option == --skip && -z $version ]]; then
         auto_end "refused: the note names no version to skip"
     fi
+    auto_changed=1
     if [[ $auto_option == --skip ]]; then
         auto_write seen "$version"
     fi
@@ -869,6 +893,8 @@ auto_resume() {
     rm -f -- "$auto_state/STOPPED"
     if [[ $auto_option == --skip ]]; then
         auto_end "done: automatic updates go on; $version is left out, and the next version is awaited" 0
+    elif [[ -n $version && $(auto_read_version seen) == "$version" ]]; then
+        auto_end "done: automatic updates go on; $version was dealt with before, and the next version is awaited" 0
     elif [[ -n $version ]]; then
         auto_end "done: automatic updates go on; $version is tried again at the next look" 0
     fi
@@ -882,8 +908,7 @@ auto_command=${1:-}
 case "$#:$auto_command:${2:-}" in
     1:run: | 1:status: | 1:on: | 1:off: | 1:resume: | 1:slack-address:) ;;
     2:run:--rehearse-failure)
-        auto_rehearse=1
-        auto_website="Website (a rehearsal)" ;;
+        auto_rehearse=1 ;;
     2:resume:--skip) auto_option=--skip ;;
     *) auto_end "$auto_usage" ;;
 esac
