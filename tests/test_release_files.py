@@ -183,8 +183,12 @@ def test_systemd_accepts_the_units_of_automatic_updates(tmp_path: Path):
         timeout=20,
         check=False,
     )
-    assert result.returncode == 0
-    assert result.stdout + result.stderr == ""
+    said = result.stdout + result.stderr
+    assert result.returncode == 0, said
+    # This computer's own units may draw words from systemd-analyze: only a
+    # line that names one of the two units is a fault of theirs.
+    names = ["nzgd_map-auto-update.service", "nzgd_map-auto-update.timer"]
+    assert [line for line in said.splitlines() if any(n in line for n in names)] == []
 
 
 @pytest.mark.parametrize(

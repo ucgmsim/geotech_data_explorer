@@ -425,6 +425,45 @@ def test_after_going_back_by_hand_the_site_is_left_alone(site: Site):
     assert len(site.updates()) == 1
 
 
+@pytest.mark.parametrize("noted", [False, True])
+def test_going_back_by_hand_holds_only_where_a_run_noted_the_version(
+    site: Site, noted: bool
+):
+    # A person puts the bot's version on by hand, and goes back from it.
+    on = site.update_data(str(site.upload))
+    assert on.returncode == 0, on.output
+    if noted:  # a run in between noted it: "Dealt with" names it
+        assert site.run("run").last == f"done: the site serves {NEW} already"
+    back = site.update_data("--back")
+    assert back.returncode == 0, back.output
+    assert site.links() == {"current": OLD, "previous": NEW}
+    dealt = site.run("status", now=NOW + 1800).lines
+    assert (f"Dealt with: {NEW}" in dealt) == noted
+    run = site.run("run", now=NOW + 3600)
+    assert run.returncode == 0, run.output
+    if noted:
+        assert run.last == f"done: nothing new; the bot's last version is {NEW}"
+        assert site.links() == {"current": OLD, "previous": NEW}
+        assert site.file("untold") is None
+    else:  # not noted: the hourly run puts it on again
+        assert run.last == DONE
+        assert site.links() == {"current": NEW, "previous": OLD}
+        assert site.untold() == [message("done")]
+
+
+def test_the_bot_s_next_version_after_one_dealt_with_is_put_on(site: Site):
+    site.write("seen", f"{NEW}\n")
+    folder = site.bot / "builds" / "2027-02-01" / "upload" / LATER
+    write_sums(make_version(folder, LATER_BUILD))
+    run = site.run("run", bot_status=site.answer(LATER, folder.parent.parent))
+    assert run.returncode == 0, run.output
+    assert run.last == f"done: the site serves {LATER}; before it served {OLD}"
+    assert site.updates() == [["--read-group", GROUP, str(folder)]]
+    assert site.links() == {"current": LATER, "previous": OLD}
+    assert site.file("seen") == f"{LATER}\n"
+    assert site.untold() == [message("done", LATER)]
+
+
 # ----------------------------------------------------------------- stops
 
 

@@ -799,6 +799,25 @@ def test_a_rehearsal_that_really_fails_says_so(site: Site):
     assert site.links() == {"current": OLD, "previous": EARLIER}
 
 
+@pytest.mark.parametrize("read_group", [False, True])
+def test_a_rehearsal_keeps_a_version_that_it_did_not_make(site: Site, read_group: bool):
+    # The version is here already, from an earlier update (the hourly run's
+    # rehearsal of a version that it put on before, and that a person went
+    # back from): it is used as it is, and the way back leaves it in place.
+    options = []
+    if read_group:
+        write_all_sums(site)
+        options = ["--read-group", GROUP]
+    shutil.copytree(site.source, site.data / NEW)
+    before = snapshot(site.data / NEW)
+    run = site.run(*options, "--rehearse-failure", str(site.source))
+    assert run.last == REHEARSED
+    assert f"data/{NEW} holds the same data, and is used as it is." in run.lines
+    assert snapshot(site.data / NEW) == before
+    assert site.links() == {"current": OLD, "previous": EARLIER}
+    assert site.state()["restarts"] == [NEW, OLD]
+
+
 @pytest.mark.parametrize(
     "arguments",
     [
