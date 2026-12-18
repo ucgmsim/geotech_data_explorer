@@ -24,6 +24,7 @@
 #   STOPPED         the note for a person: until it is gone, runs do nothing
 #   could-not-work  how many hours in a row a run could not do its work, and why
 #   untold          the messages for the team that are not sent yet (at most 20)
+#   last-run        when the last run ended, and whether done, refused or failed
 # These files hold fixed words, names of versions and times only, never a line
 # that a script or the app printed: a line of the app's check can quote what a
 # database holds. Those lines are in the journal of nzgd_map-auto-update.service.
@@ -34,7 +35,8 @@
 # lines (an interruption, or a step that failed unforeseen) stop nothing by
 # themselves: they are the last line only where the run had begun to put a
 # version on (trying was written), and the next run then stops as cut short.
-# Before that the same two end "refused:", with "nothing was changed".
+# Before that the same two end "refused:", with "nothing was changed", and
+# count as an hour in which the run could not do its work.
 # docker/mantle/README.md says what to do.
 set -euo pipefail
 export LC_ALL=C  # so that [A-Za-z] means plain letters, in every locale
@@ -55,6 +57,7 @@ auto_changed=0         # 1 once something was changed that "refused:" would deny
                        # a run: trying written (or a stop begun); on, off, resume:
                        # the timer's switch or a state file
 auto_rehearsed=0       # 1 where update-data ended with its rehearsed failure
+auto_signalled=0       # 1 once a signal ended the run
 auto_first=""          # the first line that status said
 auto_command=""        # the command of the person: run, status, on, ...
 auto_option=""         # its option, where it has one
@@ -76,6 +79,8 @@ auto_why=""            # why the last posting did not take place, in fixed words
 auto_hours=0           # hours in a row without work, from could-not-work
 auto_hours_since=""    # since when
 auto_hours_reason=""   # and why
+auto_run_at=""         # from last-run: when the last run ended
+auto_run_ended=""      # and the first word of its last line
 auto_reason_form="^[A-Za-z0-9 .,()'_-]{1,120}\$"
 auto_said_form='^[A-Za-z0-9 .()_-]{1,120}$'
 auto_address_form='^https://hooks\.slack\.com/services/[A-Za-z0-9/]+$'
@@ -105,16 +110,16 @@ auto_look_at_state() {
 # Runs whenever the run ends, however it ends. The last line goes to standard
 # output where it is "done:", else to standard error, as update-data does.
 auto_exit() {
-    local status=$?
+    local status=$? erred=0 ended
     # A signal now must not cut the posting, or the last line, short.
     trap '' INT TERM HUP
     set +e
     [[ -z $auto_temp ]] || rm -f -- "$auto_temp"
-    # The messages that wait, once more, now that the files of this run are
-    # written. A posting that does not work changes neither the last line nor
-    # the status of the run.
-    if (( auto_locked )); then
-        auto_post_all || true
+    # An error: a step failed (no last line was said yet), or a signal came.
+    # A refusal that the run decided on (a rehearsal of what the site serves)
+    # is none.
+    if [[ -z $auto_last ]] || (( auto_signalled )); then
+        erred=1
     fi
     if [[ -z $auto_last ]]; then
         if (( auto_changed )); then
@@ -122,6 +127,25 @@ auto_exit() {
         else
             auto_last="refused: a step failed (see the lines above); nothing was changed"
         fi
+    fi
+    if (( auto_locked )) && [[ $auto_command == run ]]; then
+        # A run that ended with an error before it changed anything could not
+        # do its work this hour: one hour more, as for the other reasons, and
+        # told after 24 by the posting below. (A stop sets auto_changed before
+        # it writes STOPPED.) The count is left, never removed, here.
+        if (( status != 0 && erred && ! auto_changed )); then
+            auto_count_hour "the run ended with an error"
+        fi
+        # So that status can show that the hourly run is alive.
+        ended=${auto_last%%:*}
+        [[ $ended == done || $ended == refused ]] || ended=failed
+        auto_write last-run "at=$(auto_now)" "ended=$ended"
+    fi
+    # The messages that wait, once more, now that the files of this run are
+    # written. A posting that does not work changes neither the last line nor
+    # the status of the run.
+    if (( auto_locked )); then
+        auto_post_all || true
     fi
     if [[ $auto_last == done:* ]]; then
         printf '%s\n' "$auto_last"
@@ -137,6 +161,7 @@ auto_exit() {
 # written nothing was changed, and the line says so.
 auto_interrupted() {  # STATUS
     trap '' INT TERM HUP
+    auto_signalled=1
     auto_looked=0
     if (( auto_changed )); then
         auto_end "failed: interrupted$(auto_look_at_state)" "$1"
@@ -423,10 +448,9 @@ auto_read_hours() {
     done <"$auto_state/could-not-work"
 }
 
-# Nothing this hour, for REASON (fixed words): a state that passes, or that a
-# person mends, and no cause to stop. The next run tries again. The hours in a
-# row are counted, since the first of them, in could-not-work.
-auto_nothing_this_hour() {  # REASON
+# One more hour in a row in which a run could not do its work, for REASON
+# (fixed words): counted, since the first of them, in could-not-work.
+auto_count_hour() {  # REASON
     local count since
     auto_read_hours
     if (( auto_hours == 0 )) || [[ -z $auto_hours_since ]]; then
@@ -442,6 +466,12 @@ auto_nothing_this_hour() {  # REASON
     if (( count == 24 || (count > 24 && (count - 24) % 168 == 0) )); then
         auto_tell no_work "$1"
     fi
+}
+
+# Nothing this hour, for REASON (fixed words): a state that passes, or that a
+# person mends, and no cause to stop. The next run tries again.
+auto_nothing_this_hour() {  # REASON
+    auto_count_hour "$1"
     auto_looked=0
     auto_end "done: nothing this hour: $1" 0
 }
@@ -455,7 +485,7 @@ auto_remove_leftovers() {
     local path
     for path in "$auto_state"/.*.????????; do
         [[ -f $path && ! -L $path ]] || continue
-        [[ ${path##*/} =~ ^\.(seen|trying|STOPPED|could-not-work|untold)\.[A-Za-z0-9]{8}$ ]] \
+        [[ ${path##*/} =~ ^\.(seen|trying|STOPPED|could-not-work|untold|last-run)\.[A-Za-z0-9]{8}$ ]] \
             || continue
         rm -f -- "$path"
     done
@@ -780,6 +810,23 @@ auto_note_field() {  # NAME
     done <"$auto_state/STOPPED"
 }
 
+# Set auto_run_at and auto_run_ended from last-run: when the last run ended,
+# and the first word of its last line. Words stand in the place of a value of
+# another form. Fail where there is no such file.
+auto_read_last_run() {
+    local line
+    auto_run_at="a time that is not known"
+    auto_run_ended="in a way that is not known"
+    [[ -f $auto_state/last-run ]] || return 1
+    while IFS= read -r line || [[ -n $line ]]; do
+        if [[ $line == at=* && ${line#at=} =~ $auto_time_form ]]; then
+            auto_run_at=${line#at=}
+        elif [[ $line =~ ^ended=(done|refused|failed)$ ]]; then
+            auto_run_ended=${BASH_REMATCH[1]}
+        fi
+    done <"$auto_state/last-run"
+}
+
 # Say LINE, and keep the first line that was said: status ends with it.
 auto_say() {  # LINE
     [[ -n $auto_first ]] || auto_first=$1
@@ -798,6 +845,12 @@ auto_status() {
         auto_say "Automatic updates: on"
     else
         auto_say "Automatic updates: off"
+    fi
+    # Whether the hourly run is alive: the timer may be on, and no run end.
+    if auto_read_last_run; then
+        auto_say "Last hourly run: $auto_run_at, ended $auto_run_ended"
+    else
+        auto_say "Last hourly run: none yet"
     fi
 
     if [[ -e $auto_state/STOPPED ]]; then

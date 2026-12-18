@@ -59,6 +59,7 @@ USAGE = "refused: give run, status, on, off, resume or slack-address"
 UNREADABLE = "the bot's status could not be read"
 UNKNOWN_FORM = "the bot's status has a form this release does not know"
 BUSY = "another command held the data"
+ERROR = "the run ended with an error"
 STOPPED = "failed: automatic updates are stopped: "
 WORDS = {
     "refused": "the version was refused, and nothing was changed",
@@ -323,6 +324,7 @@ def test_a_new_version_is_put_on(site: Site):
     # The state folder is root's, and it and its files are readable by all.
     assert sorted(path.name for path in site.state_folder.iterdir()) == [
         ".lock",
+        "last-run",
         "seen",
         "untold",
     ]
@@ -493,7 +495,17 @@ def test_an_interrupted_run_before_an_update_changes_nothing(site: Site):
     assert run.returncode == 128 + signal.SIGTERM
     assert run.last == "refused: interrupted; nothing was changed"
     assert site.updates() == []
-    assert sorted(path.name for path in site.state_folder.iterdir()) == [".lock"]
+    # Nothing of the site, nor of a version: only the hour without work, and
+    # when the run ended.
+    assert sorted(path.name for path in site.state_folder.iterdir()) == [
+        ".lock",
+        "could-not-work",
+        "last-run",
+    ]
+    assert site.file("could-not-work") == (
+        f"count=1\nsince={NOW_UTC}\nreason={ERROR}\n"
+    )
+    assert site.file("last-run") == f"at={NOW_UTC}\nended=refused\n"
 
 
 # --------------------------------------------------- nothing this hour
@@ -977,6 +989,88 @@ def test_twenty_three_runs_in_a_row_tell_nothing_and_the_24th_tells(site: Site):
     assert len(site.untold()) == 1
 
 
+# ------------------------------------------------ that the run is alive
+
+
+@pytest.mark.parametrize("end", ["done", "refused", "failed"])
+def test_a_run_notes_when_and_how_it_ended(site: Site, end: str):
+    assert site.run("status").lines[1] == "Last hourly run: none yet"
+    if end == "done":
+        run = site.run("run")
+        assert run.last == DONE
+    elif end == "refused":
+        site.serve(NEW, NEW_BUILD)
+        run = site.run("run", "--rehearse-failure")
+        assert run.last.startswith(f"refused: the site serves {NEW} already")
+        # A refusal of the run's own is no error: no hour is counted for it.
+        assert site.file("could-not-work") is None
+    else:
+        site.make_upload(curated_schema_version=2)
+        run = site.run("run", check="real")
+        assert run.last == STOPPED + WORDS["refused"]
+    assert site.file("last-run") == f"at={NOW_UTC}\nended={end}\n"
+    status = site.run("status", now=NOW + 600)
+    assert status.lines[:2] == [
+        TOP + "not installed",
+        f"Last hourly run: {NOW_UTC}, ended {end}",
+    ]
+
+
+def test_a_run_without_the_lock_notes_nothing(site: Site):
+    with held(site.data / ".lock"):
+        assert site.run("run").last == f"done: nothing this hour: {BUSY}"
+    written = site.file("last-run")
+    with held(site.state_folder / ".lock"):
+        run = site.run("run", now=NOW + 3600)
+    assert run.last == "done: another run works"
+    assert site.file("last-run") == written
+
+
+def test_a_run_that_ends_with_an_error_before_trying_counts_an_hour(site: Site):
+    # seen is a folder: the run cannot write it after it looked (step 3).
+    site.serve(NEW, NEW_BUILD)
+    (site.state_folder / "seen").mkdir(parents=True)
+    run = site.run("run")
+    assert run.returncode == 1
+    assert run.last == (
+        "refused: a step failed (see the lines above); nothing was changed"
+    )
+    assert site.file("could-not-work") == (
+        f"count=1\nsince={NOW_UTC}\nreason={ERROR}\n"
+    )
+    assert site.file("untold") is None
+    assert site.file("last-run") == f"at={NOW_UTC}\nended=refused\n"
+    status = site.run("status")
+    assert status.lines[-2] == f"Hours in a row without work: 1 ({ERROR})"
+    # The 24th hour is told as the others are, by the posting at the end.
+    site.set_address()
+    since = "2027-01-14T08:00:00Z"
+    site.write("could-not-work", f"count=23\nsince={since}\nreason={ERROR}\n")
+    run = site.run("run", now=NOW + 3600)
+    assert run.returncode == 1
+    assert site.file("could-not-work") == f"count=24\nsince={since}\nreason={ERROR}\n"
+    assert run.state["posted"] == [(ADDRESS, message("no_work", ERROR))]
+    assert site.file("untold") is None
+
+
+def test_a_run_that_stops_or_does_its_work_counts_no_hour(site: Site):
+    counted = f"count=3\nsince=2027-01-15T05:00:00Z\nreason={BUSY}\n"
+    # A stop at step 1 leaves the count as it is.
+    site.write("could-not-work", counted)
+    site.write("trying", f"{NEW}\n")
+    assert_stopped(site, site.run("run"), "cut")
+    assert site.file("could-not-work") == counted
+    # A stop after step 3, and a run that ends done:, end it.
+    assert site.run("resume").returncode == 0
+    site.make_upload(curated_schema_version=2)
+    assert site.run("run", check="real").last == STOPPED + WORDS["refused"]
+    assert site.file("could-not-work") is None
+    site.write("could-not-work", counted)
+    assert site.run("resume", "--skip").returncode == 0
+    assert site.run("run").last == f"done: nothing new; the bot's last version is {NEW}"
+    assert site.file("could-not-work") is None
+
+
 # ---------------------------------------------------- the Slack address
 
 
@@ -1129,6 +1223,7 @@ def test_status_says_what_is_and_changes_nothing(site: Site):
     assert_status(
         run,
         TOP + "off",
+        "Last hourly run: none yet",
         "Stopped: no",
         SERVES,
         BOT,
@@ -1156,6 +1251,7 @@ def test_status_says_what_is_and_changes_nothing(site: Site):
     assert_status(
         run,
         TOP + "on",
+        "Last hourly run: none yet",
         "Stopped: no",
         SERVES,
         BOT,
@@ -1172,7 +1268,7 @@ def test_status_says_what_is_and_changes_nothing(site: Site):
     site.write("STOPPED", note(site, "put_back"))
     before = tree(site.base)
     run = site.run("status")
-    assert run.lines[1] == (
+    assert run.lines[2] == (
         f"Stopped: since {NOW_UTC}, {WORDS['put_back']}, version {NEW}; "
         f"to go on: sudo {site.base}/auto-update resume"
     )
@@ -1184,6 +1280,7 @@ def test_status_without_a_timer_a_bot_or_a_state_folder(site: Site):
     assert_status(
         run,
         TOP + "not installed",
+        "Last hourly run: none yet",
         "Stopped: no",
         SERVES,
         "The bot's last version: could not be read",
@@ -1195,10 +1292,10 @@ def test_status_without_a_timer_a_bot_or_a_state_folder(site: Site):
     # No hour is counted for a bot that cannot be read.
     site.write("STOPPED", note(site, "refused"))
     run = site.run("status", bot_status={"format": 1, "last_version": None})
-    assert run.lines[3] == "The bot's last version: none yet"
+    assert run.lines[4] == "The bot's last version: none yet"
     assert site.file("could-not-work") is None
     run = site.run("status", bot_status={"format": 2})
-    assert run.lines[3] == "The bot's last version: could not be read"
+    assert run.lines[4] == "The bot's last version: could not be read"
     assert site.file("could-not-work") is None
     # Where the bot names no version, there is no folder to name.
     assert not [line for line in run.lines if line.startswith(FOLDER)]
@@ -1215,7 +1312,7 @@ def test_status_without_a_timer_a_bot_or_a_state_folder(site: Site):
 )
 def test_status_names_the_folder_only_where_a_run_would_take_it(site: Site, named: str):
     run = site.run("status")
-    assert run.lines[3:5] == [BOT, FOLDER + str(site.upload)]
+    assert run.lines[4:6] == [BOT, FOLDER + str(site.upload)]
     # What a run would stop on (step 5) cannot be used; nothing of it is shown.
     name, workspace = NEW, site.workspace
     if named == "a folder that is not there":
@@ -1232,7 +1329,7 @@ def test_status_names_the_folder_only_where_a_run_would_take_it(site: Site, name
         workspace = site.bot / "builds" / "linked"
     before = tree(site.base)
     run = site.run("status", bot_status=site.answer(name, workspace))
-    assert run.lines[4] == FOLDER + "cannot be used", run.output
+    assert run.lines[5] == FOLDER + "cannot be used", run.output
     assert str(workspace) not in run.output and "x\ny" not in run.output
     assert tree(site.base) == before
     assert not site.state_folder.exists()
@@ -1242,11 +1339,11 @@ def test_status_of_a_rehearsed_stop_and_of_an_address_that_is_not_usable(site: S
     site.set_address(mode=0o644)
     site.write("STOPPED", note(site, "put_back", rehearsal=True))
     run = site.run("status")
-    assert run.lines[1] == (
+    assert run.lines[2] == (
         f"Stopped: since {NOW_UTC}, {WORDS['put_back']}, version {NEW} (a rehearsal); "
         f"to go on: sudo {site.base}/auto-update resume"
     )
-    assert run.lines[6] == "Slack address: not usable"
+    assert run.lines[7] == "Slack address: not usable"
 
 
 def test_status_prints_no_line_that_was_written_into_a_file(site: Site):
@@ -1255,8 +1352,12 @@ def test_status_prints_no_line_that_was_written_into_a_file(site: Site):
         "at=not a time\nkind=surprise\nversion=$(rm -rf x)\ngo_on=rm -rf /\n",
     )
     site.write("could-not-work", "count=2\nsince=x\nreason=<script>\n")
+    site.write("last-run", "at=$(rm -rf x)\nended=<script>\n")
     run = site.run("status")
     assert run.lines[1] == (
+        "Last hourly run: a time that is not known, ended in a way that is not known"
+    )
+    assert run.lines[2] == (
         "Stopped: since a time that is not known, a kind of stop that is not "
         f"known, no version named; to go on: sudo {site.base}/auto-update resume"
     )
@@ -1548,6 +1649,7 @@ def test_a_failure_before_trying_is_a_refusal_that_changed_nothing(site: Site):
 
 def test_a_hidden_file_that_a_kill_left_is_removed(site: Site):
     names = [".seen.AbCd1234", ".untold.zzzzZZZZ", ".could-not-work.01234567"]
+    names += [".last-run.Zz09Zz09"]
     kept = [".other.AbCd1234", ".seen.short", ".seen.AbCd12345", "seen.AbCd1234"]
     for name in [*names, *kept]:
         site.write(name, "x\n")
@@ -1555,7 +1657,7 @@ def test_a_hidden_file_that_a_kill_left_is_removed(site: Site):
     run = site.run("run")
     assert run.last == DONE
     left = sorted(path.name for path in site.state_folder.iterdir())
-    assert left == sorted([".lock", "seen", "untold", *kept])
+    assert left == sorted([".lock", "last-run", "seen", "untold", *kept])
     # Not where another run holds the lock: that run may be writing one.
     site.write(".seen.AbCd1234", "x\n")
     with held(site.state_folder / ".lock"):
