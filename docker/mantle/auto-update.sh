@@ -68,6 +68,7 @@ auto_bot=""            # what the bot said: unreadable, form, none or version
 auto_name=""           # the name of the bot's last version, as the bot gives it
 auto_workspace=""      # the bot's workspace of that version, as the bot gives it
 auto_folder=""         # that version's folder, once it is checked
+auto_named_why=""      # why it did not pass the checks, in fixed words
 auto_locked=0          # 1 once this run holds the lock of the state folder
 auto_temp=""           # a file being written that must not stay if the run ends
 auto_address_word=""   # set, not set or not usable: the state of the address
@@ -524,25 +525,26 @@ auto_data_free() {
 
 # Ask the bot for its last finished version. gex is the bot's code: it runs
 # with the rights of the bot's group alone (as the user nobody), never as root,
-# in /, without this run's lock, for two minutes at most, and with an
-# environment of its own (--reset-env), not root's. Root only parses its
-# answer, with python3 -I: at most 1 MiB of it, and nothing of it comes out but
-# what it is, and the version's name and workspace, each a string of one line
-# (else empty). The parsing has a time limit of its own: gex may leave a child
-# that holds its output open, and the reader would wait for that for good.
-# With quiet, what gex says on its error output is dropped (status shows a
-# person no line of the bot). Sets auto_bot: unreadable, form (a format this
-# release does not know), none (no version yet) or version; and auto_name and
-# auto_workspace.
+# in /, without this run's lock, for two minutes at most (and is killed 10
+# seconds later where it does not hear that), and with an environment of its
+# own (--reset-env), not root's. What it writes on its error output is dropped:
+# the bot's account chooses those lines, and they would go to root's journal or
+# terminal. Root only parses its answer, with python3 -I: at most 1 MiB of it,
+# and nothing of it comes out but what it is, and the version's name and
+# workspace, each a string of one line (else empty). The parsing has a time
+# limit of its own: gex may leave a child that holds its output open, and the
+# reader would wait for that for good. With quiet, the reader's own error
+# output is dropped too (status prints its lines only). Sets auto_bot:
+# unreadable, form (a format this release does not know), none (no version
+# yet) or version; and auto_name and auto_workspace.
 auto_ask_bot() {  # [quiet]
     local said lines=()
     auto_bot=unreadable
     said=$(
-        # status: what the bot says on its error output is not shown to a person.
         [[ ${1:-} != quiet ]] || exec 2>/dev/null
         (cd / && exec setpriv --reuid nobody --regid "$NZGD_MAP_BOT_GROUP" --clear-groups --reset-env -- \
-            timeout 120 "$NZGD_MAP_BOT_GEX" bot status "$NZGD_MAP_BOT_TOML" --json) \
-            </dev/null 8>&- \
+            timeout -k 10 120 "$NZGD_MAP_BOT_GEX" bot status "$NZGD_MAP_BOT_TOML" --json) \
+            </dev/null 2>/dev/null 8>&- \
             | timeout 130 python3 -I -c '
 import json
 import sys
@@ -614,27 +616,44 @@ auto_look() {
     auto_looked=1
 }
 
-# Step 5. What the bot names must be a version of the bot, in a folder inside
-# the bot's own, under that version's name. Root only resolves the path (it
-# opens nothing there); update-data reads the folder with the group's rights.
-# Anything else does not pass by itself: the run stops.
-auto_check_named() {
-    local folder bot
+# The checks of step 5, for a run and for status alike. What the bot names
+# must be a version of the bot, in a folder inside the bot's own, under that
+# version's name; the workspace that the bot names, and the folder that its
+# path leads to, must be absolute paths of letters, digits and . _ / + - only
+# (a newline in one would make a line of update-data's that the run takes for
+# its last). Root only resolves the path (it opens nothing there). Succeed, and
+# set auto_folder to that folder; else fail, and set auto_named_why to what is
+# wrong, in fixed words and the version's name where it has the form of one.
+auto_named_folder() {
+    local folder bot plain='^/[A-Za-z0-9._/+-]+$'
+    auto_folder=""
     if ! data_is_bot_version "$auto_name"; then
-        echo "The bot's last version has no name of the form of a version." >&2
-        auto_stop named
+        auto_named_why="The bot's last version has no name of the form of a version."
+        return 1
     fi
-    if [[ $auto_workspace != /* ]]; then
-        echo "The bot's workspace of $auto_name is not an absolute path." >&2
-        auto_stop named "$auto_name"
+    if ! [[ $auto_workspace =~ $plain ]]; then
+        auto_named_why="The bot's workspace of $auto_name is not an absolute path of letters, digits and . _ / + - only."
+        return 1
     fi
     if ! folder=$(realpath -e -- "$auto_workspace/upload/$auto_name" 2>/dev/null) \
         || ! bot=$(realpath -e -- "$NZGD_MAP_BOT_FOLDER" 2>/dev/null) \
+        || ! [[ $folder =~ $plain ]] \
         || [[ $folder != "$bot"/* || $(basename -- "$folder") != "$auto_name" ]]; then
-        echo "The folder of $auto_name is not there, or not in the bot's folder under its own name." >&2
-        auto_stop named "$auto_name"
+        auto_named_why="The folder of $auto_name is not there, not in the bot's folder under its own name, or its path has other characters than letters, digits and . _ / + -."
+        return 1
     fi
     auto_folder=$folder
+}
+
+# Step 5. What does not pass the checks above does not pass by itself: the run
+# stops. update-data reads the folder with the group's rights.
+auto_check_named() {
+    auto_named_folder && return 0
+    echo "$auto_named_why" >&2
+    if data_is_bot_version "$auto_name"; then
+        auto_stop named "$auto_name"
+    fi
+    auto_stop named
 }
 
 # Steps 4 to 6. Whether the bot's last version is one to put on. A version
@@ -816,6 +835,14 @@ auto_status() {
         esac
     fi
     auto_say "The bot's last version: $bot"
+    # The folder that a run would give update-data, checked as a run checks it.
+    if [[ $auto_bot == version ]]; then
+        if auto_named_folder; then
+            auto_say "The folder of that version: $auto_folder"
+        else
+            auto_say "The folder of that version: cannot be used"
+        fi
+    fi
 
     version=$(auto_read_version seen)
     auto_say "Dealt with: ${version:-none}"

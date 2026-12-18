@@ -36,7 +36,8 @@ which a stand-in reads faster than JSON):
   lists;
 - the bot's ``gex``, put at the path that a test names, answers
   ``bot status TOML --json`` with the state's ``bot_status``, and notes the
-  group and the folder it ran with, and the descriptors it was given.
+  group and the folder it ran with, and the descriptors it was given; where
+  ``bot_status`` is ``deaf``, it ignores TERM and answers nothing for 30 seconds.
 """
 
 import marshal
@@ -505,6 +506,12 @@ def bot_status(state):
     change(lambda state: state["gex_leaked"].append(leaked))
     wait_if_asked("gex")
     answer = state["bot_status"]
+    if answer == "deaf":
+        # gex does not hear TERM, and answers nothing for half a minute: only
+        # a KILL ends it sooner.
+        _signal.signal(_signal.SIGTERM, _signal.SIG_IGN)
+        time.sleep(30)
+        return
     if answer == "hang":
         # gex ends, but a child it left holds its output open for a while.
         if os.fork() == 0:

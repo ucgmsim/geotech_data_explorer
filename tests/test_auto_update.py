@@ -606,13 +606,28 @@ def test_an_answer_of_more_than_one_mib_is_not_read(site: Site, size: int):
         ("a link out of the bot's folder", NEW),
         ("a link to another version", NEW),
         ("a folder that is not there", NEW),
+        ("a workspace with a space in its path", NEW),
+        ("a workspace through a link to a name with a newline", NEW),
     ],
 )
 def test_what_the_bot_names_is_checked(site: Site, named: str, version: str):
     outside = site.folder / "outside"
     name: object = NEW
     workspace: object = str(site.workspace)
-    if named == "a name with a slash":
+    if named in [
+        "a workspace with a space in its path",
+        "a workspace through a link to a name with a newline",
+    ]:
+        # Inside the bot's folder, under the version's own name: only the
+        # characters of the path are wrong. A newline in it would make a line
+        # of update-data's that the run takes for its last.
+        odd = site.bot / "builds" / ("2027 01 09" if "space" in named else "x\ny")
+        shutil.copytree(site.upload, odd / "upload" / NEW)
+        workspace = str(odd)
+        if "link" in named:
+            (site.bot / "builds" / "linked").symlink_to(odd)
+            workspace = str(site.bot / "builds" / "linked")
+    elif named == "a name with a slash":
         name = f"{NEW}/../{NEW}"
     elif named == "a name of two dots":
         name = ".."
@@ -651,7 +666,7 @@ def test_the_status_is_asked_with_the_groups_rights_only(site: Site):
     assert run.last == DONE
     asked = [call for call in run.calls("setpriv") if str(site.gex) in call]
     assert asked == [
-        [*AS_GROUP, "timeout", "120", str(site.gex), "bot", "status"]
+        [*AS_GROUP, "timeout", "-k", "10", "120", str(site.gex), "bot", "status"]
         + [str(site.toml), "--json"]
     ]
     assert run.calls("gex") == [["bot", "status", str(site.toml), "--json"]]
@@ -660,6 +675,25 @@ def test_the_status_is_asked_with_the_groups_rights_only(site: Site):
     assert run.state["gex_ran"] == [[GROUP, "/", []]]
     # The status, the sums and the three databases: each with the group's rights.
     assert run.state["groups_asked"] == [GROUP] * 5
+
+
+def test_a_bot_that_does_not_hear_its_time_limit_is_killed(site: Site):
+    # Its time limit, and the KILL after it, shortened to a second each here.
+    script = site.release / "auto-update.sh"
+    limit = 'timeout -k 10 120 "$NZGD_MAP_BOT_GEX"'
+    text = script.read_text()
+    assert limit in text
+    script.write_text(text.replace(limit, 'timeout -k 1 1 "$NZGD_MAP_BOT_GEX"'))
+    started = time.monotonic()
+    run = site.run("run", bot_status="deaf")
+    assert_nothing_this_hour(site, run, UNREADABLE)
+    assert time.monotonic() - started < 15
+
+
+def test_no_line_that_the_bot_writes_reaches_the_journal(site: Site):
+    run = site.run("run", bot_status="fail")
+    assert_nothing_this_hour(site, run, UNREADABLE)
+    assert "memory cannot be read" not in run.output
 
 
 def test_the_note_holds_no_line_of_a_script(site: Site):
@@ -1078,6 +1112,7 @@ def test_a_call_of_the_posting_that_is_not_the_expected_one_does_not_run(site: S
 TOP = "Automatic updates: "
 SERVES = f"The site serves: {OLD}"
 BOT = f"The bot's last version: {NEW}"
+FOLDER = "The folder of that version: "
 NOTHING_WAITS = "Messages waiting for Slack: 0"
 
 
@@ -1097,6 +1132,7 @@ def test_status_says_what_is_and_changes_nothing(site: Site):
         "Stopped: no",
         SERVES,
         BOT,
+        FOLDER + str(site.upload),
         "Dealt with: none",
         "Slack address: not set",
         NOTHING_WAITS,
@@ -1123,6 +1159,7 @@ def test_status_says_what_is_and_changes_nothing(site: Site):
         "Stopped: no",
         SERVES,
         BOT,
+        FOLDER + str(site.upload),
         f"Dealt with: {LATER}",
         "Slack address: set",
         "Messages waiting for Slack: 2",
@@ -1163,6 +1200,42 @@ def test_status_without_a_timer_a_bot_or_a_state_folder(site: Site):
     run = site.run("status", bot_status={"format": 2})
     assert run.lines[3] == "The bot's last version: could not be read"
     assert site.file("could-not-work") is None
+    # Where the bot names no version, there is no folder to name.
+    assert not [line for line in run.lines if line.startswith(FOLDER)]
+
+
+@pytest.mark.parametrize(
+    "named",
+    [
+        "a folder that is not there",
+        "a name of another form",
+        "a folder outside the bot's",
+        "a workspace through a link to a name with a newline",
+    ],
+)
+def test_status_names_the_folder_only_where_a_run_would_take_it(site: Site, named: str):
+    run = site.run("status")
+    assert run.lines[3:5] == [BOT, FOLDER + str(site.upload)]
+    # What a run would stop on (step 5) cannot be used; nothing of it is shown.
+    name, workspace = NEW, site.workspace
+    if named == "a folder that is not there":
+        workspace = site.bot / "builds" / "2027-01-10"
+    elif named == "a name of another form":
+        name = ".."
+    elif named == "a folder outside the bot's":
+        workspace = site.folder / "outside"
+        write_sums(make_version(workspace / "upload" / NEW, NEW_BUILD))
+    else:
+        odd = site.bot / "builds" / "x\ny"
+        shutil.copytree(site.upload, odd / "upload" / NEW)
+        (site.bot / "builds" / "linked").symlink_to(odd)
+        workspace = site.bot / "builds" / "linked"
+    before = tree(site.base)
+    run = site.run("status", bot_status=site.answer(name, workspace))
+    assert run.lines[4] == FOLDER + "cannot be used", run.output
+    assert str(workspace) not in run.output and "x\ny" not in run.output
+    assert tree(site.base) == before
+    assert not site.state_folder.exists()
 
 
 def test_status_of_a_rehearsed_stop_and_of_an_address_that_is_not_usable(site: Site):
@@ -1173,7 +1246,7 @@ def test_status_of_a_rehearsed_stop_and_of_an_address_that_is_not_usable(site: S
         f"Stopped: since {NOW_UTC}, {WORDS['put_back']}, version {NEW} (a rehearsal); "
         f"to go on: sudo {site.base}/auto-update resume"
     )
-    assert run.lines[5] == "Slack address: not usable"
+    assert run.lines[6] == "Slack address: not usable"
 
 
 def test_status_prints_no_line_that_was_written_into_a_file(site: Site):
