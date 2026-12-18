@@ -28,6 +28,7 @@ rollback_release=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
 rollback_unit=/etc/systemd/system/nzgd_map.service
 rollback_last=""  # the line the script ends with
 data_docker=(sudo -u nzgd_map /usr/bin/docker --host unix:///run/user/1010/docker.sock)
+data_reader=()  # root reads the source: never a command named in the environment
 data_incoming=""
 data_made=""
 

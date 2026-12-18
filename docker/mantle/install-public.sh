@@ -44,6 +44,7 @@ install_switched=0       # 1 once this run has begun to switch data/current
 install_before_current=""   # what data/current and data/previous named before
 install_before_previous=""
 data_docker=(sudo -u nzgd_map /usr/bin/docker --host unix:///run/user/1010/docker.sock)
+data_reader=()  # root reads the source: never a command named in the environment
 data_incoming=""
 data_made=""
 

@@ -566,6 +566,21 @@ def test_data_given_with_a_release_is_checked_by_the_new_image(tmp_path: Path):
     ).read_text() == OLD + "\n"
 
 
+def test_a_reader_named_in_the_environment_is_not_taken(tmp_path: Path):
+    mantle = make(tmp_path, "first")
+    mantle.record("cp")
+    run = mantle.install(
+        "--update", "--data", str(mantle.source), extra={"data_reader": "setpriv"}
+    )
+    assert run.returncode == 0, run.output
+    assert run.last == done(SECOND, SOURCE_VERSION, NEW_BUILD)
+    # Root copies the source, as the installer always does.
+    assert sorted(call[1] for call in run.calls("cp")) == sorted(
+        str(mantle.source / name) for name in FILES
+    )
+    assert not run.calls("setpriv") and run.state["groups_asked"] == []
+
+
 def test_a_later_release_serves_the_data_that_runs(tmp_path: Path):
     mantle = make(tmp_path, "first")
     before = tree(mantle.data)

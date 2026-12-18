@@ -9,10 +9,11 @@
 #   data_image   the image of the release that runs (sha256:...)
 #   data_docker  an array: the command that reaches the Docker of the nzgd_map
 #                account, as in (sudo -u nzgd_map docker --host ...)
-# and may set:
 #   data_reader  an array: the command through which every file of a source
 #                folder is read, as in (setpriv --reuid nobody --regid GROUP
-#                --clear-groups --). Unset or empty: root reads them itself.
+#                --clear-groups --); () where root reads them itself. Set it
+#                even then, at the start: a variable of that name in the
+#                environment would otherwise be taken for a reader.
 #                With one, root may look at a path of the source (stat, or
 #                resolve it) but never opens a file there, and the source
 #                must be named as a version of the bot and hold SHA256SUMS.txt.
@@ -165,10 +166,10 @@ data_discard() {
 }
 
 # Copy the three databases of FOLDER to data/VERSION. The copy is made under
-# data/.incoming.<random>, made root's and readable by all (the container
-# reads it under another id), and checked: against SHA256SUMS.txt where that
-# file is beside the databases, else by SQLite. Only then is it renamed to
-# data/VERSION, so that a folder of that name is always whole.
+# data/.incoming.<random>, made root's, and checked: against SHA256SUMS.txt
+# where that file is beside the databases, else by SQLite. Only then is it
+# made readable by all (the container reads it under another id) and renamed
+# to data/VERSION, so that a folder of that name is always whole.
 # Where data/VERSION is here already (the same data given again, after a
 # rollback or a failure), it is used as it is if it is FOLDER itself, or if
 # its three files are those of FOLDER, byte for byte. It is not this run's
@@ -253,7 +254,6 @@ data_place() {  # FOLDER VERSION
         fi
     done
     chown -- root:root "$data_incoming" "$data_incoming"/{curated,site_context,vs30_estimates}.db \
-        && chmod 755 -- "$data_incoming" \
         && chmod 644 -- "$data_incoming"/{curated,site_context,vs30_estimates}.db \
         || { data_discard; return 1; }
 
@@ -272,6 +272,10 @@ data_place() {  # FOLDER VERSION
         data_sqlite_check "$data_incoming"/{curated,site_context,vs30_estimates}.db \
             || { data_discard; return 1; }
     fi
+    # Only now may others enter the folder (mktemp made it root's alone): a
+    # file that another account put in place of a database, and that the
+    # check refuses, is never open to every account while it is checked.
+    chmod 755 -- "$data_incoming" || { data_discard; return 1; }
 
     # The name was free above, and the lock keeps other runs from taking it.
     # data_made is set first, so that an interruption just after the rename

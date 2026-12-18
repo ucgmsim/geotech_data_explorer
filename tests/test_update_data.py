@@ -996,6 +996,51 @@ def test_with_a_read_group_a_copy_that_is_here_with_other_data_is_refused(
     assert run.restarts() == 0 and not site.state()["checked"]
 
 
+@pytest.mark.parametrize(
+    "check, options, sums",
+    [
+        ("sha256sum", ["--read-group", GROUP], True),
+        ("sha256sum", [], True),
+        ("python3", [], False),
+    ],
+    ids=["the sums, through the group", "the sums", "SQLite"],
+)
+def test_the_copy_is_root_s_alone_until_it_is_checked(
+    site: Site, check: str, options: list[str], sums: bool
+):
+    # A file that another account put in place of a database is refused by
+    # the check: until then no other account may enter the copy's folder.
+    if sums:
+        write_all_sums(site)
+    site.record(check)
+    process = site.start(*options, str(site.source), block={check: [1]})
+    site.wait_until_blocked(check, process)
+    (incoming,) = site.leftovers()
+    folder = site.data / incoming
+    (call,) = [call for call in site.state()["calls"] if call[0] == check]
+    assert names_a_path_under(folder, call)  # the check of the copies has begun
+    assert folder.stat().st_mode & 0o077 == 0
+    site.release_block(check)
+    run = site.finish(process)
+    assert run.last == DONE
+    version = site.data / NEW
+    assert version.stat().st_mode & 0o777 == 0o755
+    for name in FILES:
+        assert (version / name).stat().st_mode & 0o777 == 0o644
+
+
+def test_a_reader_named_in_the_environment_is_not_taken(site: Site):
+    write_all_sums(site)
+    site.record("cp")
+    run = site.run(str(site.source), extra={"data_reader": "setpriv"})
+    assert run.last == DONE
+    # Root copies the source, as without --read-group always.
+    assert sorted(call[1] for call in run.calls("cp")) == sorted(
+        str(site.source / name) for name in FILES
+    )
+    assert not run.calls("setpriv") and run.state["groups_asked"] == []
+
+
 @pytest.mark.parametrize("group", ["", "Geo tech", "-x", "a" * 33])
 def test_a_bad_group_name_is_wrong_usage(site: Site, group: str):
     run = site.run("--read-group", group, str(site.source))

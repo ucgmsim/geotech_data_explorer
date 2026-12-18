@@ -35,6 +35,7 @@ update_interrupt=0     # 1 after Ctrl-C, a kill or a lost connection
 update_rehearse=0      # 1 with --rehearse-failure
 update_rehearsing=0    # 1 only from the point where the rehearsed failure begins
 update_group=""        # the GROUP of --read-group
+data_reader=()         # set below with --read-group; never from the environment
 data_incoming=""
 data_made=""
 

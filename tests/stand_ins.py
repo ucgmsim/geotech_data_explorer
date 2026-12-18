@@ -582,7 +582,8 @@ elif command == "sleep":
 elif command == "setpriv":
     setpriv(state, args)
 elif command in state["pass_through"]:
-    # Recorded above; the real command does the work.
+    # Recorded above; the real command does the work, once the test lets it.
+    wait_if_asked(command)
     os.execv(state["pass_through"][command], [command, *args])
 elif command == "cp" and len(args) == 3 and args[0] == "--":
     copy(state, args[1], args[2])
