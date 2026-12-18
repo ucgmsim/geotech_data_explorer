@@ -77,3 +77,8 @@ public route, and exports the exact tested image for a release.
 The public site runs on Mantle. How to update its data, release new code, go
 back, move the app and find what is wrong when it is down is in
 [docker/mantle/README.md](docker/mantle/README.md).
+
+The data on the public site is updated by itself: when the data bot has a new
+finished version, the site takes it within about an hour, and the team's Slack
+channel is told. A person is needed only when Slack says so; see
+[section 9 of that guide](docker/mantle/README.md#9-automatic-updates).

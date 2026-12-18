@@ -1,12 +1,15 @@
 """Hold the pages for the people who run the site to the scripts they describe.
 
 docker/mantle/README.md must give every last line that update-data.sh,
-install-public.sh, rollback-public.sh and data-lib.sh can end with, in its
-fixed words, and no last line that nothing prints. The lines are read from the
-scripts' text, so that a new ending without words on the page fails here. A
-value that a script fills in ($update_version, ${NAME}, $1) is any word on
-the page: VERSION, RELEASE, FOLDER. The lines that container-service.sh writes
-to the journal are held to the guide in the same way.
+install-public.sh, rollback-public.sh, data-lib.sh and auto-update.sh can end
+with, in its fixed words, and no last line that nothing prints. The lines are
+read from the scripts' text, so that a new ending without words on the page
+fails here. A value that a script fills in ($update_version, ${NAME}, $1) is
+any word on the page: VERSION, RELEASE, FOLDER. The lines that
+container-service.sh writes to the journal are held to the guide in the same
+way. Of auto-update.sh the guide also gives every message to the team's Slack
+channel, and every command that it accepts, and the link of its messages names
+a heading of the guide.
 """
 
 import ast
@@ -28,7 +31,16 @@ PAGES = [
     ROOT / "readme.md",
     ROOT / "docs/data.md",
 ]
-SCRIPTS = ["update-data.sh", "install-public.sh", "rollback-public.sh", "data-lib.sh"]
+SCRIPTS = [
+    "update-data.sh",
+    "install-public.sh",
+    "rollback-public.sh",
+    "data-lib.sh",
+    "auto-update.sh",
+]
+AUTO_UPDATE = MANTLE / "auto-update.sh"
+# Where the guide gives the commands of auto-update: through the app's link.
+AUTO_COMMAND = "sudo /mnt/new_data/web_apps/nzgd_map/auto-update"
 
 # A last line, as a script writes it: in double quotes.
 LAST_LINE = re.compile(r'"((?:refused|failed|done): [^"]*)"')
@@ -50,12 +62,71 @@ PLACEHOLDER = re.compile(r"[<>*]|^[A-Z][A-Z0-9_]*$")
 FOLDER_RULE = re.compile(r"/?([\w.-]+)/\*?")
 
 
+# A value that auto-update.sh asks of one of its functions: $(auto_name "$x").
+AUTO_CALL = re.compile(r'\$\((auto_\w+)(?: "[^"]*")?\)')
+# A last line that auto-update.sh gives as the default of a word.
+DEFAULT_LINE = re.compile(r'"\$\{1:-((?:refused|failed|done): [^}"]*)\}"')
+# A last line that auto-update.sh only compares with (the start of what
+# update-data ended with), never prints.
+COMPARED = re.compile(r'(?:==|!=)\s*"(?:refused|failed|done): ')
+
+
+def function_body(text: str, name: str) -> str:
+    """The text of the shell function NAME in TEXT."""
+    match = re.search(rf"^{name}\(\) \{{.*?^\}}", text, re.MULTILINE | re.DOTALL)
+    assert match, f"{name} is not where the test expects it"
+    return match.group(0)
+
+
+def auto_values(text: str) -> dict[str, list[str]]:
+    """The words that auto-update.sh puts into a last line where the line is
+    built from parts: the kinds of stop, what the commands that changed
+    something add, the reasons for nothing this hour, and what status says first.
+    Empty for a script that builds none."""
+    if "auto_stop_words() {" not in text:
+        return {}
+    stops = re.findall(
+        r'^\s+\w+\) echo "([^"]*)" ;;$',
+        function_body(text, "auto_stop_words"),
+        re.MULTILINE,
+    )
+    look = re.search(r'echo "(; look at the state[^"]*)"', text)
+    first = re.findall(r'auto_say "(Automatic updates: [^"$]*)"', text)
+    reasons = re.findall(r'auto_nothing_this_hour "([^"]*)"', text)
+    assert stops and look and len(first) == 3 and reasons
+    return {
+        "$auto_stop_words": stops,
+        "$auto_look_at_state": ["", look.group(1)],
+        "$auto_first": first,
+        "this hour: $1": [f"this hour: {reason}" for reason in reasons],
+    }
+
+
+def expanded(line: str, values: dict[str, list[str]]) -> list[str]:
+    """LINE as each last line that it stands for."""
+    lines = [line]
+    for token, words in values.items():
+        lines = [
+            seen.replace(token, word) if token in seen else seen
+            for seen in lines
+            for word in (words if token in seen else [""])
+        ]
+    return lines
+
+
 def last_lines(script: Path) -> list[str]:
-    """The last lines that SCRIPT can end with, from its text, comments left out."""
+    """The last lines that SCRIPT can end with, from its text, comments left out.
+    Where a line is built from parts (auto-update.sh), each of its forms."""
+    text = script.read_text()
+    values = auto_values(text)
     found = []
-    for line in script.read_text().splitlines():
-        if not line.lstrip().startswith("#"):
-            found += LAST_LINE.findall(line)
+    for line in text.splitlines():
+        if line.lstrip().startswith("#") or (values and COMPARED.search(line)):
+            continue
+        for seen in LAST_LINE.findall(AUTO_CALL.sub(r"$\1", line)):
+            found += expanded(seen, values)
+        if values:  # a line that is the default of a value: "${1:-done: ...}"
+            found += DEFAULT_LINE.findall(line)
     return found
 
 
@@ -282,3 +353,89 @@ def test_no_page_names_what_the_app_no_longer_reads(page: Path) -> None:
     text = page.read_text()
     for gone in ("uc_nzgd_v0p8p2", "NZGD_DATABASE_PATH", "LAST_NZGD_RETRIEVAL"):
         assert gone not in text, gone
+
+
+def auto_messages() -> list[str]:
+    """Every message that auto-update.sh sends to the team's channel, as Slack
+    shows it: the words of its function auto_message, with the link as its
+    text. The failure that a rehearsal makes is given as that rehearsal's."""
+    text = AUTO_UPDATE.read_text()
+    body = function_body(text, "auto_message")
+    stopped = re.search(r'stopped="([^"]*)"', body)
+    link = re.search(r'auto_link="<[^|]*\|([^>]*)>"', text)
+    website = re.search(r"^auto_website=(\w+)", text, re.MULTILINE)
+    rehearsal = re.search(r'auto_website="(Website \(a rehearsal\))"', body)
+    assert stopped and link and website and rehearsal
+    found = []
+    for kind, words in re.findall(r'^\s+(\w+)\) echo "(.*)" ;;$', body, re.MULTILINE):
+        words = words.replace("$stopped", stopped[1]).replace("$auto_link", link[1])
+        found.append(words.replace("$auto_website", website[1]))
+        if kind == "put_back":
+            found.append(words.replace("$auto_website", rehearsal[1]))
+    assert len(found) == 11
+    return found
+
+
+def auto_commands() -> list[str]:
+    """Every command that auto-update.sh accepts, as its dispatch lists them:
+    the name, and the option where it takes one."""
+    text = AUTO_UPDATE.read_text()
+    match = re.search(
+        r'^case "\$#:\$auto_command:\$\{2:-\}" in\n(.*?)^esac',
+        text,
+        re.MULTILINE | re.DOTALL,
+    )
+    assert match, "the dispatch of auto-update.sh is not where the test expects it"
+    found = [
+        " ".join(part for part in found if part)
+        for found in re.findall(r"\d:([a-z-]+):(--[a-z-]+)?", match.group(1))
+    ]
+    assert len(found) == 8
+    return found
+
+
+def test_every_message_to_the_team_is_on_the_guide() -> None:
+    on_page = shown(GUIDE)
+    missing = [
+        message
+        for message in auto_messages()
+        if not any(as_pattern(message).fullmatch(seen) for seen in on_page)
+    ]
+    assert missing == []
+
+
+def test_the_guide_gives_no_message_to_the_team_that_nothing_sends() -> None:
+    known = [as_pattern(message) for message in auto_messages()]
+    unknown = [
+        seen
+        for seen in shown(GUIDE)
+        if seen.startswith("Website") and not any(p.fullmatch(seen) for p in known)
+    ]
+    assert unknown == []
+
+
+def test_every_reason_for_nothing_this_hour_is_named_on_the_guide() -> None:
+    reasons = auto_values(AUTO_UPDATE.read_text())["this hour: $1"]
+    assert len(reasons) == 7
+    text = GUIDE.read_text()
+    assert [r for r in reasons if r.removeprefix("this hour: ") not in text] == []
+
+
+def test_every_command_that_auto_update_accepts_is_on_the_guide() -> None:
+    on_page = shown(GUIDE)
+    missing = [
+        f"{AUTO_COMMAND} {command}"
+        for command in auto_commands()
+        if f"{AUTO_COMMAND} {command}" not in on_page
+    ]
+    assert missing == []
+
+
+def test_the_link_in_the_messages_names_a_heading_of_the_guide() -> None:
+    link = re.search(r'^auto_link="<([^|]*)\|', AUTO_UPDATE.read_text(), re.MULTILINE)
+    assert link
+    prefix = "https://github.com/ucgmsim/geotech_data_explorer/blob/main/"
+    path, _, anchor = link[1].removeprefix(prefix).partition("#")
+    assert link[1].startswith(prefix)
+    assert (ROOT / path).resolve() == GUIDE.resolve()
+    assert anchor in anchors(GUIDE)
