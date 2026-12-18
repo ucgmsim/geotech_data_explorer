@@ -2,7 +2,7 @@
 # Replace the databases that the public site serves, or go back to the ones
 # it served before. Run it with sudo on Mantle, through the app's link:
 #
-#   sudo /mnt/new_data/web_apps/nzgd_map/update-data [--rehearse-failure] FOLDER
+#   sudo /mnt/new_data/web_apps/nzgd_map/update-data [--read-group GROUP] [--rehearse-failure] FOLDER
 #   sudo /mnt/new_data/web_apps/nzgd_map/update-data --back
 #
 # FOLDER holds curated.db, site_context.db and vs30_estimates.db. The script
@@ -13,6 +13,11 @@
 # --rehearse-failure does everything for real up to the check that the site
 # serves the new version, and then acts as if that check had failed: it shows
 # that the way back works.
+# --read-group GROUP is for a FOLDER that another account owns, such as the
+# bot's: every file of it is read with the rights of GROUP only (as the user
+# nobody), never by root, so that a link put there cannot make root read
+# another file. FOLDER must then be named as a version of the bot, and hold
+# SHA256SUMS.txt.
 #
 # Its last line says what happened: "done:", "refused:" (nothing was
 # changed) or "failed:" (something was changed, and was put back). Status 75
@@ -29,6 +34,7 @@ update_phase=checking  # checking: nothing has changed; switched; done
 update_interrupt=0     # 1 after Ctrl-C, a kill or a lost connection
 update_rehearse=0      # 1 with --rehearse-failure
 update_rehearsing=0    # 1 only from the point where the rehearsed failure begins
+update_group=""        # the GROUP of --read-group
 data_incoming=""
 data_made=""
 
@@ -119,15 +125,21 @@ trap 'update_interrupted 141' PIPE
 update_back=0
 update_usage="refused: give the folder that holds the three databases, or --back"
 # Options come in any order, before the folder; each only once.
-while [[ ${1:-} == --back || ${1:-} == --rehearse-failure ]]; do
+while [[ ${1:-} == --back || ${1:-} == --rehearse-failure || ${1:-} == --read-group ]]; do
     case $1 in
         --back) (( ! update_back )) || end_with "$update_usage"; update_back=1 ;;
+        --read-group)
+            # The form of a group's name on Linux: setpriv cannot take it for an option.
+            [[ -z $update_group && ${2:-} =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] \
+                || end_with "$update_usage"
+            update_group=$2
+            shift ;;
         *) (( ! update_rehearse )) || end_with "$update_usage"; update_rehearse=1 ;;
     esac
     shift
 done
 if (( update_back )); then
-    (( ! update_rehearse && $# == 0 )) || end_with "$update_usage"
+    (( ! update_rehearse && $# == 0 )) && [[ -z $update_group ]] || end_with "$update_usage"
 else
     [[ $# == 1 && -n $1 && $1 != -* ]] || end_with "$update_usage"
 fi
@@ -137,6 +149,9 @@ data_base=$NZGD_MAP_BASE
 data_image=$NZGD_MAP_IMAGE_ID
 data_docker=(sudo -u nzgd_map /usr/bin/docker --host unix:///run/user/1010/docker.sock)
 source "$update_release/data-lib.sh"
+if [[ -n $update_group ]]; then
+    data_reader=(setpriv --reuid nobody --regid "$update_group" --clear-groups --)
+fi
 
 # curl asks the site for its build once it has restarted.
 command -v curl >/dev/null || { echo "curl is not on this machine." >&2; exit 1; }

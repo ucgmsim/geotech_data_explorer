@@ -14,7 +14,9 @@ which a stand-in reads faster than JSON):
   on the folder it is given (or answers for it quickly), and checks the form
   of every command;
 - ``install`` and ``chown`` cannot give a file to root here: they note the
-  owner they were asked for, and ``stat`` answers with it.
+  owner they were asked for, and ``stat`` answers with it;
+- ``setpriv`` runs its command as the test's user, but a path that the state
+  calls ``unreadable`` cannot be read: as if the group had no right to read it.
 """
 
 import marshal
@@ -45,6 +47,7 @@ NEW, NEW_BUILD = "2027-01-09_gex-1.0.0", "2027-01-09T01:02:03Z-new0004"
 REAL_COMMANDS = [
     "basename",
     "bash",
+    "cat",
     "chmod",
     "cmp",
     "cp",
@@ -70,6 +73,7 @@ STAND_INS = [
     "install",
     "journalctl",
     "mountpoint",
+    "setpriv",
     "sleep",
     "ss",
     "stat",
@@ -410,6 +414,25 @@ def describe(path):
     return f"{uid} {gid} {stat.S_IMODE(found.st_mode):o} {kind}"
 
 
+def setpriv(state, args):
+    # setpriv --reuid nobody --regid GROUP --clear-groups -- COMMAND...
+    if not (
+        len(args) > 6
+        and args[:3] == ["--reuid", "nobody", "--regid"]
+        and args[4:6] == ["--clear-groups", "--"]
+    ):
+        unexpected()
+    group, command = args[3], args[6:]
+    change(lambda state: state["groups_asked"].append(group))
+    unreadable = {os.path.realpath(path) for path in state["unreadable"]}
+    for given in command[1:]:
+        if os.path.realpath(given) in unreadable:
+            print(f"cat: {given}: Permission denied", file=sys.stderr)
+            sys.exit(1)
+    # A stand-in that the command starts can tell that it runs with GROUP's rights.
+    os.execvpe(command[0], command, {**os.environ, "NZGD_TEST_RAN_AS": group})
+
+
 def journal(state):
     link = os.path.join(state["base"], "data", "current")
     try:
@@ -556,6 +579,8 @@ elif command == "install":
     install(state)
 elif command == "sleep":
     pass
+elif command == "setpriv":
+    setpriv(state, args)
 elif command in state["pass_through"]:
     # Recorded above; the real command does the work.
     os.execv(state["pass_through"][command], [command, *args])
@@ -682,6 +707,8 @@ class Machine:
                     "drop_ins": "",
                     "mount_points": [],
                     "port_used": False,
+                    "unreadable": [],
+                    "groups_asked": [],
                     "unit": "",
                     "loaded_unit": None,
                     "base": "",

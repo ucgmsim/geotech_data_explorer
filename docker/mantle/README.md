@@ -166,6 +166,12 @@ It does everything as above up to the check that the site serves the new
 version, then puts the site back on the old one. It ends
 `failed: a rehearsal: the site was taken to VERSION and put back; it serves BEFORE again`.
 
+`update-data --read-group GROUP FOLDER` is for a folder that another account
+owns, such as the bot's: every file of FOLDER is read with the rights of the
+group GROUP only (as the user `nobody`), never as root, so that a link put in
+that folder cannot make root read another file. FOLDER must then be the
+version's own folder, named as the bot names it, and hold `SHA256SUMS.txt`.
+
 Above that line it may list older versions that are no longer used (see
 [section 7](#7-what-may-be-removed-by-hand)).
 
@@ -197,14 +203,16 @@ forward again: the two versions change places.
 | `failed: interrupted; the site serves BEFORE again`<br>`refused: interrupted; nothing was changed` | The site is as it was. Give the command again. |
 | `refused: another update of the data is running` | Another `update-data`, install or rollback is running, perhaps in another terminal. Wait until it ends, then give the command again. |
 | `refused: run this with sudo on Mantle` | Give it with `sudo`, on Mantle. |
-| `refused: give the folder that holds the three databases, or --back` | Give one folder, or `--back`, and nothing else (`--rehearse-failure` goes before a folder). |
+| `refused: give the folder that holds the three databases, or --back` | Give one folder, or `--back`, and nothing else (`--read-group GROUP` and `--rehearse-failure` go before a folder; GROUP is the name of a group). |
+| `refused: with --read-group the folder must be named as a version of the bot` | Give the version's own folder, `WORKSPACE/upload/VERSION`, as the bot's status names it. A build made by hand is given without `--read-group`. |
+| `refused: FOLDER holds no SHA256SUMS.txt` | (With `--read-group`.) The bot writes `SHA256SUMS.txt` beside the databases of each version: this folder is not finished, or is not the bot's. Take the last version that is up (step 1). |
 | `refused: FOLDER does not hold curated.db, site_context.db and vs30_estimates.db` | FOLDER is not there, or one of the three files is not in it. Give the folder that holds them: the bot's `upload/VERSION/`, or a build's `databases/`. |
 | `refused: FOLDER is already inside the app's data folder` | Give the folder that the version came from, outside `data/`. (The folder of a version, `data/VERSION`, may be given: it is used as it is.) |
 | `refused: the build id of FOLDER cannot be used as a folder name` | The build id in `curated.db` cannot be read (the line above says so), or holds characters other than letters, digits and `. _ + -`. These databases are damaged, or were not made as `geotech_extract` makes them: use a version that the bot made. |
 | `refused: the site serves VERSION already` | Nothing to do. (This and the two other "not now" refusals, another update running and a release that does not run, end with status 75; every other refusal ends with status 1.) |
 | `refused: a data folder named VERSION is already here, with other data in it` | Another version of the same name is in `data/`. If a script listed it as no longer used, remove it ([section 7](#7-what-may-be-removed-by-hand)) and give the command again. Otherwise ask somebody who knows these scripts. |
 | `refused: FILE does not match SHA256SUMS.txt` | FILE in FOLDER is not the file that the bot wrote, or `SHA256SUMS.txt` has no line for it: the folder is damaged, or not finished. Take the version again from the group's storage, or wait until the bot has finished it. |
-| `refused: the copy of FOLDER is not whole` | The copy failed, or SQLite found a copy damaged; the lines above say which. If the drive is full (`df -h /mnt/new_data`), make room ([section 7](#7-what-may-be-removed-by-hand)). If SQLite found the files damaged, take the version again. |
+| `refused: the copy of FOLDER is not whole` | A file of FOLDER could not be read, the copy failed, or SQLite found a copy damaged; the lines above say which. If the drive is full (`df -h /mnt/new_data`), make room ([section 7](#7-what-may-be-removed-by-hand)). If SQLite found the files damaged, take the version again. If a file could not be read with `--read-group` (`Permission denied`), the group may not read it: tell the people who look after the bot. |
 | `refused: /data/curated.db has schema version 4; this app reads version 3` | The databases changed shape, and this release cannot read them. The site keeps its data. See [section 4](#4-when-the-databases-change-shape). |
 | any other line that begins `refused:` and is not on this page | The app's own check refused the data, and the line says why (`/data` is `data/VERSION`, as the check sees it). The site keeps its data. Tell the people who look after `geotech_extract`. |
 | `refused: the app's check of VERSION could not be run` | Docker could not run the check; the lines above say why. See "The Docker of `nzgd_map` does not answer" in [section 6](#6-when-the-site-is-down-or-looks-wrong). |

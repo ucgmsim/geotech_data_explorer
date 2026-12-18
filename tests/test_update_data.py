@@ -11,6 +11,7 @@ import os
 import shutil
 import signal
 import subprocess
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -811,6 +812,232 @@ def test_a_rehearsal_needs_a_folder(site: Site, arguments: list[str]):
     )
     assert run.returncode == 1
     assert not run.calls("systemctl") and not run.calls("sudo")
+
+
+# ----------------------------------------------------------- --read-group
+
+GROUP = "geotech"
+USAGE = "refused: give the folder that holds the three databases, or --back"
+# The arguments of setpriv before the command it runs with the group's rights.
+AS_GROUP = ["--reuid", "nobody", "--regid", GROUP, "--clear-groups", "--"]
+# The real commands that read what a file holds.
+READERS = ["cat", "cp", "cmp", "sha256sum", "python3"]
+
+
+def write_all_sums(site: Site) -> None:
+    site.write_sums([site.sum_line(name) for name in FILES])
+
+
+def run_as_group(run: Run) -> list[list[str]]:
+    """The commands that setpriv ran with the group's rights."""
+    calls = run.calls("setpriv")
+    assert all(call[: len(AS_GROUP)] == AS_GROUP for call in calls), calls
+    return [call[len(AS_GROUP) :] for call in calls]
+
+
+def names_a_path_under(folder: Path, call: list[str]) -> bool:
+    return any(
+        given == str(folder) or given.startswith(f"{folder}/") for given in call[1:]
+    )
+
+
+def copy_here(site: Site) -> Path:
+    """data/NEW, holding the source's three databases, as a run leaves it."""
+    (site.data / NEW).mkdir()
+    for name in FILES:
+        shutil.copyfile(site.source / name, site.data / NEW / name)
+    return site.data / NEW
+
+
+def test_with_a_read_group_the_good_path_is_the_same(site: Site):
+    write_all_sums(site)
+    run = site.run("--read-group", GROUP, str(site.source))
+    assert run.returncode == 0, run.output
+    assert run.last == DONE
+    assert site.links() == {"current": NEW, "previous": OLD}
+    version = site.data / NEW
+    assert sorted(path.name for path in version.iterdir()) == FILES
+    for name in FILES:
+        assert (version / name).stat().st_mode & 0o777 == 0o644
+        assert (version / name).read_bytes() == (site.source / name).read_bytes()
+    # The sums and each database, read once each, all with the group's rights.
+    assert run.state["groups_asked"] == [GROUP] * 4
+    assert "SQLite checks each copy" not in run.output
+    assert site.state()["checked"] == [str(version)]
+    assert site.leftovers() == []
+
+
+def test_with_a_read_group_root_opens_no_file_of_the_source(site: Site):
+    write_all_sums(site)
+    for name in READERS:
+        site.record(name)
+    run = site.run("--read-group", GROUP, str(site.source))
+    assert run.last == DONE
+    through = run_as_group(run)
+    assert sorted(through) == sorted(
+        ["cat", "--", str(site.source / name)] for name in ["SHA256SUMS.txt", *FILES]
+    )
+    # A command that setpriv ran is recorded twice: as setpriv's call, and as
+    # its own. The calls that are left were made by root.
+    by_root = Counter(
+        tuple(call) for call in run.state["calls"] if call[0] in READERS
+    ) - Counter(tuple(call) for call in through)
+    assert any(call[0] == "sha256sum" for call in by_root)  # root checks its copies
+    assert [
+        call for call in by_root.elements() if names_a_path_under(site.source, call)
+    ] == []
+
+
+@pytest.mark.parametrize(
+    "where", ["curated.db", "SHA256SUMS.txt", "curated.db, with a copy here"]
+)
+def test_a_link_to_a_file_the_group_cannot_read_is_refused(site: Site, where: str):
+    write_all_sums(site)
+    here = copy_here(site) if where.endswith("with a copy here") else None
+    before = snapshot(here) if here else None
+    name = where.split(",")[0]
+    secret = site.folder / "root-only"
+    secret.write_text("SECRET-MARK\n")
+    (site.source / name).unlink()
+    (site.source / name).symlink_to(secret)
+
+    run = site.run("--read-group", GROUP, str(site.source), unreadable=[str(secret)])
+
+    assert run.last == f"refused: the copy of {site.source} is not whole"
+    assert run.returncode == 1
+    assert f"cat: {site.source / name}: Permission denied" in run.lines
+    if here:
+        assert snapshot(here) == before
+        assert site.links() == {"current": OLD, "previous": EARLIER}
+        assert run.restarts() == 0 and not site.state()["checked"]
+    else:
+        assert_nothing_changed(site, run)
+    assert site.leftovers() == []
+    assert "SECRET-MARK" not in run.output
+    for path in site.data.rglob("*"):
+        if path.is_file():
+            assert b"SECRET-MARK" not in path.read_bytes(), path
+
+
+@pytest.mark.parametrize("copy", ["none", "a copy here"])
+def test_with_a_read_group_sums_are_required(site: Site, copy: str):
+    here = copy_here(site) if copy == "a copy here" else None
+    before = snapshot(here) if here else None
+    run = site.run("--read-group", GROUP, str(site.source))
+    assert run.last == f"refused: {site.source} holds no SHA256SUMS.txt"
+    assert run.returncode == 1
+    if here:
+        assert snapshot(here) == before
+        assert site.links() == {"current": OLD, "previous": EARLIER}
+        assert run.restarts() == 0
+    else:
+        assert_nothing_changed(site, run)
+    assert site.leftovers() == []
+    assert not run.calls("setpriv")
+
+
+def test_with_a_read_group_the_folder_is_named_as_a_version(site: Site):
+    source = make_version(site.folder / "elsewhere" / "databases", NEW_BUILD)
+    (source / "SHA256SUMS.txt").write_text(
+        "".join(
+            f"{hashlib.sha256((source / name).read_bytes()).hexdigest()}  {name}\n"
+            for name in FILES
+        )
+    )
+    site.record("python3")
+    run = site.run("--read-group", GROUP, str(source))
+    assert run.last == (
+        "refused: with --read-group the folder must be named as a version of the bot"
+    )
+    assert run.returncode == 1
+    assert_nothing_changed(site, run)
+    # No build id was read from the source as root.
+    assert not any(names_a_path_under(source, call) for call in run.calls("python3"))
+    assert not run.calls("setpriv")
+
+
+def test_with_a_read_group_a_copy_that_is_here_is_compared_through_the_group(
+    site: Site,
+):
+    write_all_sums(site)
+    here = copy_here(site)
+    before = snapshot(here)
+    site.record("cmp")
+    site.record("cp")
+    run = site.run("--read-group", GROUP, str(site.source))
+    assert run.last == DONE
+    assert f"data/{NEW} holds the same data, and is used as it is." in run.lines
+    assert sorted(run_as_group(run)) == sorted(
+        ["cat", "--", str(site.source / name)] for name in FILES
+    )
+    # cmp reads the source from the group's reader, and names only the copy.
+    compared = [call for call in run.calls("cmp") if call[-1].endswith(".db")]
+    assert compared == [["-s", "--", "-", str(here / name)] for name in FILES]
+    assert not run.calls("cp")
+    assert snapshot(here) == before
+
+
+def test_with_a_read_group_a_copy_that_is_here_with_other_data_is_refused(
+    site: Site,
+):
+    # The files differ in their first byte: cmp ends at once, while the reader
+    # still has much to give. That is other data, not a file that cannot be read.
+    write_all_sums(site)
+    here = copy_here(site)
+    large = bytes(1024 * 1024)
+    (site.source / "curated.db").write_bytes(b"a" + large)
+    (here / "curated.db").write_bytes(b"b" + large)
+    before = snapshot(here)
+    run = site.run("--read-group", GROUP, str(site.source))
+    assert run.last == OTHER_DATA
+    assert run.returncode == 1
+    assert snapshot(here) == before
+    assert site.links() == {"current": OLD, "previous": EARLIER}
+    assert run.restarts() == 0 and not site.state()["checked"]
+
+
+@pytest.mark.parametrize("group", ["", "Geo tech", "-x", "a" * 33])
+def test_a_bad_group_name_is_wrong_usage(site: Site, group: str):
+    run = site.run("--read-group", group, str(site.source))
+    assert run.last == USAGE
+    assert run.returncode == 1
+    assert not run.calls("setpriv")
+    assert not run.calls("systemctl") and not run.calls("sudo")
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["--read-group", GROUP, "--back"],
+        ["--back", "--read-group", GROUP],
+        ["--read-group", GROUP, "--read-group", GROUP, "SOURCE"],
+        ["--read-group", GROUP],
+        ["--read-group"],
+    ],
+)
+def test_a_read_group_needs_a_folder_and_is_given_once(
+    site: Site, arguments: list[str]
+):
+    run = site.run(*[str(site.source) if a == "SOURCE" else a for a in arguments])
+    assert run.last == USAGE
+    assert run.returncode == 1
+    assert not run.calls("setpriv")
+    assert not run.calls("systemctl") and not run.calls("sudo")
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        ["--read-group", GROUP, "--rehearse-failure"],
+        ["--rehearse-failure", "--read-group", GROUP],
+    ],
+)
+def test_a_read_group_goes_with_a_rehearsal(site: Site, options: list[str]):
+    write_all_sums(site)
+    run = site.run(*options, str(site.source))
+    assert run.last == REHEARSED
+    assert run.state["groups_asked"] == [GROUP] * 4
+    assert site.links() == {"current": OLD, "previous": EARLIER}
 
 
 # ----------------------------------------------------------------- --back

@@ -9,6 +9,13 @@
 #   data_image   the image of the release that runs (sha256:...)
 #   data_docker  an array: the command that reaches the Docker of the nzgd_map
 #                account, as in (sudo -u nzgd_map docker --host ...)
+# and may set:
+#   data_reader  an array: the command through which every file of a source
+#                folder is read, as in (setpriv --reuid nobody --regid GROUP
+#                --clear-groups --). Unset or empty: root reads them itself.
+#                With one, root may look at a path of the source (stat, or
+#                resolve it) but never opens a file there, and the source
+#                must be named as a version of the bot and hold SHA256SUMS.txt.
 #
 # The functions set, for the caller:
 #   data_refusal   the line to end with when a function refuses ("refused: ...")
@@ -29,6 +36,11 @@
 # ends; fail at once if another script holds it.
 data_lock() {
     exec 9>>"$data_base/data/.lock" && flock -n 9
+}
+
+# Print FILE, read through data_reader; by root where there is none.
+data_read() {  # FILE
+    "${data_reader[@]}" cat -- "$1"
 }
 
 # Succeed where FOLDER holds the three databases.
@@ -84,6 +96,13 @@ data_version_of() {  # FOLDER
 data_name() {  # FOLDER
     local source=$1 inside own
     data_version=""
+    if [[ -n ${data_reader[*]:-} ]]; then
+        # Root reads no build id from such a folder: its name must be the
+        # version's (data_version_of then reads nothing).
+        data_refusal="refused: with --read-group the folder must be named as a version of the bot"
+        own=$(basename -- "$source") || return 1
+        [[ $own =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}_gex-[A-Za-z0-9._+-]+$ ]] || return 1
+    fi
     inside=$(realpath -m -- "$data_base/data") || return 1
     if [[ $source == "$inside" || $source == "$inside"/* ]]; then
         data_refusal="refused: $source is already inside the app's data folder"
@@ -154,11 +173,19 @@ data_discard() {
 # rollback or a failure), it is used as it is if it is FOLDER itself, or if
 # its three files are those of FOLDER, byte for byte. It is not this run's
 # folder then: data_made stays empty, so that no failure removes it.
+# Through data_reader, the sums are required, and only the reader opens a
+# file of FOLDER: root writes the copies, and compares what the reader gives.
 data_place() {  # FOLDER VERSION
-    local source=$1 version=$2 data_dir=$data_base/data name line actual
+    local source=$1 version=$2 data_dir=$data_base/data name line actual sums
     local -A expected=()
     data_refusal="refused: $source does not hold curated.db, site_context.db and vs30_estimates.db"
     data_has_files "$source" || return 1
+    if [[ -n ${data_reader[*]:-} && ! -f $source/SHA256SUMS.txt ]]; then
+        # The bot writes them for each version it has finished: a folder
+        # without them is not finished, or not the bot's.
+        data_refusal="refused: $source holds no SHA256SUMS.txt"
+        return 1
+    fi
     if [[ -e $data_dir/$version || -L $data_dir/$version ]]; then
         if [[ ! -L $data_dir/$version && $(realpath -e -- "$data_dir/$version") == "$source" ]]; then
             echo "data/$version is used as it is."
@@ -170,7 +197,21 @@ data_place() {  # FOLDER VERSION
         data_has_files "$data_dir/$version" || return 1
         echo "data/$version is here already: comparing it with $source; this can take some minutes."
         for name in curated.db site_context.db vs30_estimates.db; do
-            cmp -s -- "$source/$name" "$data_dir/$version/$name" || return 1
+            if [[ -z ${data_reader[*]:-} ]]; then
+                cmp -s -- "$source/$name" "$data_dir/$version/$name" || return 1
+                continue
+            fi
+            # After a difference, the rest of the file is read all the same:
+            # a reader cut short by cmp fails too (where SIGPIPE is ignored, as
+            # under systemd, or killed by it), and would pass for one that
+            # cannot read the file.
+            data_read "$source/$name" \
+                | { cmp -s -- - "$data_dir/$version/$name" || { cat >/dev/null; false; }; } \
+                || {
+                    (( PIPESTATUS[0] == 0 )) \
+                        || data_refusal="refused: the copy of $source is not whole"
+                    return 1
+                }
         done
         echo "data/$version holds the same data, and is used as it is."
         data_refusal=""
@@ -179,13 +220,16 @@ data_place() {  # FOLDER VERSION
 
     # Read the sums first: a file without one is refused before 4 GB are copied.
     # sha256sum writes "SUM  NAME", or "SUM *NAME"; other lines are left alone.
-    if [[ -f $source/SHA256SUMS.txt ]]; then
+    # Through a reader they are always read: never checked by SQLite instead.
+    if [[ -n ${data_reader[*]:-} || -f $source/SHA256SUMS.txt ]]; then
+        data_refusal="refused: the copy of $source is not whole"
+        sums=$(data_read "$source/SHA256SUMS.txt") || return 1
         while IFS= read -r line || [[ -n $line ]]; do
             line=${line%$'\r'}
             if [[ $line =~ ^([0-9a-fA-F]{64})\ [\ *](\./)?(curated|site_context|vs30_estimates)\.db$ ]]; then
                 expected[${BASH_REMATCH[3]}.db]=${BASH_REMATCH[1],,}
             fi
-        done <"$source/SHA256SUMS.txt"
+        done <<<"$sums"
         for name in curated.db site_context.db vs30_estimates.db; do
             data_refusal="refused: $name does not match SHA256SUMS.txt"
             [[ -n ${expected[$name]:-} ]] || return 1
@@ -202,7 +246,11 @@ data_place() {  # FOLDER VERSION
     data_incoming=$(mktemp -d -- "$data_dir/.incoming.XXXXXXXX") || return 1
     echo "Copying the three databases from $source to data/$version; this can take some minutes."
     for name in curated.db site_context.db vs30_estimates.db; do
-        cp -- "$source/$name" "$data_incoming/$name" || { data_discard; return 1; }
+        if [[ -z ${data_reader[*]:-} ]]; then
+            cp -- "$source/$name" "$data_incoming/$name" || { data_discard; return 1; }
+        else
+            data_read "$source/$name" >"$data_incoming/$name" || { data_discard; return 1; }
+        fi
     done
     chown -- root:root "$data_incoming" "$data_incoming"/{curated,site_context,vs30_estimates}.db \
         && chmod 755 -- "$data_incoming" \
